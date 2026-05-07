@@ -1,0 +1,21 @@
+version: "3"
+
+tasks:
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  sync:
+    desc: Install project dependencies with uv
+    cmds:
+      - uv sync
+
+  export:
+    desc: Export an Excel workbook into a diff-friendly snapshot
+    requires:
+      vars:
+        - WORKBOOK
+        - OUTPUT
+    cmds:
+      - uv run excel-vba-export export "{{.WORKBOOK}}" --output "{{.OUTPUT}}"

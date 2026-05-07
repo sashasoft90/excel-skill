@@ -1,0 +1,74 @@
+# Excel VBA exporter
+
+CLI for exporting an Excel workbook into diff-friendly files so workbook changes are visible in Git.
+
+## What it exports
+
+- VBA components into separate files under `macros\`
+- Power Query queries into separate `.pq` files under `power_query\`
+- Defined names into `defined_names\data.json`
+- Per worksheet:
+  - `sheet.json` with structural metadata
+  - `tables.json` with table data and calculated-column formulas
+  - `data.json` with populated non-table cells
+
+This is aimed at `.xlsm` workbooks on Windows with Microsoft Excel installed.
+
+## Requirements
+
+- Windows
+- Microsoft Excel
+- In Excel: enable **Trust access to the VBA project object model**
+
+## Install
+
+```powershell
+uv sync
+```
+
+## Task runner
+
+```powershell
+task sync
+task export WORKBOOK=.\MyWorkbook.xlsm OUTPUT=.\excel_snapshot
+```
+
+## Usage
+
+```powershell
+uv run excel-vba-export export .\MyWorkbook.xlsm --output .\excel_snapshot
+```
+
+or
+
+```powershell
+uv run python .\main.py export .\MyWorkbook.xlsm --output .\excel_snapshot
+```
+
+After export, commit the snapshot folder to Git and review workbook changes as normal file diffs.
+
+## Output example
+
+```text
+excel_snapshot\
+  workbook.json
+  defined_names\
+    data.json
+  macros\
+    Module1.bas
+    ThisWorkbook.cls
+    UserForm1.frm
+    UserForm1.frx
+  power_query\
+    Query1.pq
+  worksheets\
+    Settings\
+      sheet.json
+      tables.json
+      data.json
+```
+
+## Notes
+
+- The exporter recreates the output folder on each run so deleted Excel items disappear from Git too.
+- Table columns with calculated formulas are stored as separate `.txt` files and manual overrides are written into `tables.json`.
