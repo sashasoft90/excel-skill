@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import openpyxl
+from openpyxl.formula import Tokenizer
+from openpyxl.utils.cell import SHEETRANGE_RE
 from openpyxl.workbook import Workbook
 from openpyxl.worksheet.cell_range import CellRange
 from openpyxl.worksheet.formula import ArrayFormula
@@ -187,6 +189,7 @@ def export_defined_names(workbook: Workbook) -> list[dict[str, Any]]:
 
 
 def serialize_defined_name(workbook: Workbook, defined_name: Any) -> dict[str, Any]:
+    defined_name_type = resolve_defined_name_type(defined_name)
     entry = {
         "name": defined_name.name,
         "scope": resolve_defined_name_scope_name(workbook, defined_name),
@@ -199,12 +202,9 @@ def serialize_defined_name(workbook: Workbook, defined_name: Any) -> dict[str, A
     if value is not None and value != defined_name.attr_text:
         entry["value"] = normalize_value(value)
 
-    destinations = list(defined_name.destinations) if defined_name.type == "RANGE" else []
+    destinations = resolve_defined_name_destinations(defined_name, defined_name_type)
     if destinations:
-        entry["destinations"] = [
-            {"sheet": sheet_name, "ref": cell_ref}
-            for sheet_name, cell_ref in destinations
-        ]
+        entry["destinations"] = destinations
 
     optional_fields = {
         "comment": defined_name.comment,
@@ -216,13 +216,53 @@ def serialize_defined_name(workbook: Workbook, defined_name: Any) -> dict[str, A
         "workbook_parameter": defined_name.workbookParameter,
         "is_external": defined_name.is_external,
         "is_reserved": defined_name.is_reserved,
-        "type": defined_name.type,
+        "type": defined_name_type,
     }
     for key, field_value in optional_fields.items():
         if field_value not in (None, False, ""):
             entry[key] = normalize_value(field_value)
 
     return entry
+
+
+def resolve_defined_name_type(defined_name: Any) -> str | None:
+    try:
+        return defined_name.type
+    except Exception:
+        return None
+
+
+def resolve_defined_name_destinations(
+    defined_name: Any,
+    defined_name_type: str | None,
+) -> list[dict[str, str]]:
+    if defined_name_type != "RANGE":
+        return []
+
+    value = getattr(defined_name, "value", None)
+    if not isinstance(value, str) or not value:
+        return []
+
+    try:
+        tokens = Tokenizer("=" + value).items
+    except Exception:
+        return []
+
+    destinations: list[dict[str, str]] = []
+    for token in tokens:
+        if token.subtype != "RANGE":
+            continue
+
+        match = SHEETRANGE_RE.match(token.value)
+        if match is None:
+            continue
+
+        sheet_name = match.group("notquoted") or match.group("quoted")
+        cell_ref = match.group("cells")
+        if sheet_name and cell_ref:
+            destinations.append({"sheet": sheet_name, "ref": cell_ref})
+
+    return destinations
 
 
 def resolve_defined_name_scope_name(workbook: Workbook, defined_name: Any) -> str:
