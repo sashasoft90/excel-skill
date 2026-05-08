@@ -45,6 +45,27 @@ or
 uv run python .\main.py export .\MyWorkbook.xlsm --output .\excel_snapshot
 ```
 
+## Experimental Rust CLI
+
+The repository now also contains an experimental Rust implementation under `.\rust_cli\`.
+
+Run its tests:
+
+```powershell
+cargo test --manifest-path .\rust_cli\Cargo.toml
+```
+
+Run the Rust export:
+
+```powershell
+cargo run --manifest-path .\rust_cli\Cargo.toml -- export .\MyWorkbook.xlsm --output .\excel_snapshot_rs
+```
+
+Current migration status:
+
+- `export` is available in Rust for workbook metadata, defined names, worksheets, tables, and free cells.
+- `import-vba` stays on the Python CLI for now and remains the fallback path until the Rust version reaches parity.
+
 To import VBA changes from an exported snapshot back into a workbook:
 
 ```powershell

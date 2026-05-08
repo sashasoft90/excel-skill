@@ -19,3 +19,17 @@ tasks:
         - OUTPUT
     cmds:
       - uv run excel-vba-export export "{{.WORKBOOK}}" --output "{{.OUTPUT}}"
+
+  rust-test:
+    desc: Run Rust CLI tests
+    cmds:
+      - cargo test --manifest-path .\rust_cli\Cargo.toml
+
+  rust-export:
+    desc: Export an Excel workbook with the experimental Rust CLI
+    requires:
+      vars:
+        - WORKBOOK
+        - OUTPUT
+    cmds:
+      - cargo run --manifest-path .\rust_cli\Cargo.toml -- export "{{.WORKBOOK}}" --output "{{.OUTPUT}}"

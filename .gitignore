@@ -11,3 +11,6 @@ wheels/
 /.idea/
 /temp/
 /.agentbridge/tool-stats.db
+
+# Rust build outputs
+/rust_cli/target/
