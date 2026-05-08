@@ -64,7 +64,8 @@ cargo run --manifest-path .\rust_cli\Cargo.toml -- export .\MyWorkbook.xlsm --ou
 Current migration status:
 
 - `export` is available in Rust for workbook metadata, defined names, worksheets, tables, and free cells.
-- `import-vba` stays on the Python CLI for now and remains the fallback path until the Rust version reaches parity.
+- During Rust `export`, VBA components and Power Query exports are currently filled through the existing Python implementation.
+- Rust `import-vba` now delegates to the existing Python implementation as a fallback path.
 
 To import VBA changes from an exported snapshot back into a workbook:
 

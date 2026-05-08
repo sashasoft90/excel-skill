@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -128,10 +129,9 @@ fn run() -> Result<()> {
             export_workbook(&workbook, &output)?;
             println!("Exported workbook snapshot to {}", output.display());
         }
-        Commands::ImportVba { .. } => {
-            bail!(
-                "Rust import-vba is not implemented yet. Use the existing Python CLI as fallback for this command."
-            );
+        Commands::ImportVba { workbook, input } => {
+            import_vba_with_python_fallback(&workbook, &input)?;
+            println!("Imported VBA components from {} into {}", input.display(), workbook.display());
         }
     }
 
@@ -200,6 +200,9 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
                 .collect(),
         });
     }
+
+    manifest.vba_components = export_vba_components_with_python_fallback(workbook_path, output_dir)?;
+    manifest.power_queries = export_power_queries_with_python_fallback(workbook_path, output_dir)?;
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
     Ok(())
@@ -459,6 +462,90 @@ fn normalize_sheet_state(state: &str) -> String {
     } else {
         state.to_string()
     }
+}
+
+fn export_vba_components_with_python_fallback(
+    workbook_path: &Path,
+    output_dir: &Path,
+) -> Result<Vec<Value>> {
+    run_python_json_helper(
+        "main.export_vba_components",
+        workbook_path,
+        output_dir,
+    )
+}
+
+fn export_power_queries_with_python_fallback(
+    workbook_path: &Path,
+    output_dir: &Path,
+) -> Result<Vec<Value>> {
+    run_python_json_helper(
+        "main.export_power_queries",
+        workbook_path,
+        output_dir,
+    )
+}
+
+fn import_vba_with_python_fallback(workbook_path: &Path, input_dir: &Path) -> Result<()> {
+    run_python_void_helper("main.import_vba_project", workbook_path, input_dir)
+}
+
+fn run_python_json_helper(function_name: &str, first_path: &Path, second_path: &Path) -> Result<Vec<Value>> {
+    let script = build_python_helper_script(function_name, first_path, second_path, true)?;
+    let output = run_python_script(&script)?;
+    let parsed: Vec<Value> = serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("Failed to parse JSON from Python helper {function_name}"))?;
+    Ok(parsed)
+}
+
+fn run_python_void_helper(function_name: &str, first_path: &Path, second_path: &Path) -> Result<()> {
+    let script = build_python_helper_script(function_name, first_path, second_path, false)?;
+    run_python_script(&script)?;
+    Ok(())
+}
+
+fn build_python_helper_script(
+    function_name: &str,
+    first_path: &Path,
+    second_path: &Path,
+    emit_json: bool,
+) -> Result<String> {
+    let repo_root = repo_root();
+    let repo_root_literal = serde_json::to_string(&repo_root.to_string_lossy())?;
+    let first_literal = serde_json::to_string(&first_path.to_string_lossy())?;
+    let second_literal = serde_json::to_string(&second_path.to_string_lossy())?;
+
+    let mut script = format!(
+        "import json, sys\nfrom pathlib import Path\nsys.path.insert(0, {repo_root_literal})\nimport main\nresult = {function_name}(Path({first_literal}), Path({second_literal}))\n"
+    );
+    if emit_json {
+        script.push_str("print(json.dumps(result, ensure_ascii=False))\n");
+    }
+    Ok(script)
+}
+
+fn run_python_script(script: &str) -> Result<std::process::Output> {
+    let output = Command::new("uv")
+        .args(["run", "python", "-c", script])
+        .current_dir(repo_root())
+        .output()
+        .context("Failed to start Python fallback via uv")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        bail!(
+            "Python fallback failed.\nstdout:\n{}\nstderr:\n{}",
+            stdout.trim(),
+            stderr.trim()
+        );
+    }
+
+    Ok(output)
+}
+
+fn repo_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("rust_cli has repository parent")
 }
 
 fn resolve_defined_name_type(
