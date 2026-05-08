@@ -6,7 +6,7 @@ CLI for exporting an Excel workbook into diff-friendly files so workbook changes
 
 - VBA components into separate files under `macros\`
 - Power Query queries into separate `.pq` files under `power_query\`
-- Defined names into `defined_names\data.json`
+- Defined names into `defined_names\data.json` with scope, formula/reference, and destinations
 - Per worksheet:
   - `sheet.json` with structural metadata
   - `tables.json` with table data and calculated-column formulas

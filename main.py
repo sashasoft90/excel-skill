@@ -169,16 +169,67 @@ def recreate_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def export_defined_names(workbook: Workbook) -> dict[str, Any]:
-    exported: dict[str, Any] = {}
-    items = workbook.defined_names.items()
+def export_defined_names(workbook: Workbook) -> list[dict[str, Any]]:
+    exported = []
+    items = sorted(
+        workbook.defined_names.values(),
+        key=lambda defined_name: (
+            str(getattr(defined_name, "name", "")).lower(),
+            resolve_defined_name_scope_name(workbook, defined_name).lower(),
+            str(getattr(defined_name, "attr_text", "")).lower(),
+        ),
+    )
 
-    for name, defined_name in sorted(items, key=lambda item: item[0].lower()):
-        value = getattr(defined_name, "value", None)
-        if value is not None:
-            exported[name] = normalize_value(value)
+    for defined_name in items:
+        exported.append(serialize_defined_name(workbook, defined_name))
 
     return exported
+
+
+def serialize_defined_name(workbook: Workbook, defined_name: Any) -> dict[str, Any]:
+    entry = {
+        "name": defined_name.name,
+        "scope": resolve_defined_name_scope_name(workbook, defined_name),
+    }
+
+    if defined_name.attr_text is not None:
+        entry["formula"] = normalize_value(defined_name.attr_text)
+
+    value = getattr(defined_name, "value", None)
+    if value is not None and value != defined_name.attr_text:
+        entry["value"] = normalize_value(value)
+
+    destinations = list(defined_name.destinations) if defined_name.type == "RANGE" else []
+    if destinations:
+        entry["destinations"] = [
+            {"sheet": sheet_name, "ref": cell_ref}
+            for sheet_name, cell_ref in destinations
+        ]
+
+    optional_fields = {
+        "comment": defined_name.comment,
+        "description": defined_name.description,
+        "hidden": defined_name.hidden,
+        "function": defined_name.function,
+        "vb_procedure": defined_name.vbProcedure,
+        "xlm": defined_name.xlm,
+        "workbook_parameter": defined_name.workbookParameter,
+        "is_external": defined_name.is_external,
+        "is_reserved": defined_name.is_reserved,
+        "type": defined_name.type,
+    }
+    for key, field_value in optional_fields.items():
+        if field_value not in (None, False, ""):
+            entry[key] = normalize_value(field_value)
+
+    return entry
+
+
+def resolve_defined_name_scope_name(workbook: Workbook, defined_name: Any) -> str:
+    local_sheet_id = getattr(defined_name, "localSheetId", None)
+    if local_sheet_id is None:
+        return "workbook"
+    return workbook.worksheets[local_sheet_id].title
 
 
 def export_worksheets(
