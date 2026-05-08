@@ -45,6 +45,14 @@ or
 uv run python .\main.py export .\MyWorkbook.xlsm --output .\excel_snapshot
 ```
 
+To import VBA changes from an exported snapshot back into a workbook:
+
+```powershell
+uv run excel-vba-export import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
+```
+
+If the target workbook is already open in Excel, the command imports directly into that open workbook. Otherwise it opens the workbook from disk, imports the VBA project, and saves it back to the same file path.
+
 After export, commit the snapshot folder to Git and review workbook changes as normal file diffs.
 
 ## Output example

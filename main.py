@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -54,21 +55,30 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command != "export":
+    if args.command is None:
         parser.print_help()
         return 1
 
-    workbook_path = Path(args.workbook).expanduser().resolve()
-    output_dir = Path(args.output).expanduser().resolve()
-
     try:
-        export_workbook(workbook_path=workbook_path, output_dir=output_dir)
+        if args.command == "export":
+            workbook_path = Path(args.workbook).expanduser().resolve()
+            output_dir = Path(args.output).expanduser().resolve()
+            export_workbook(workbook_path=workbook_path, output_dir=output_dir)
+            print(f"Exported workbook snapshot to {output_dir}")
+            return 0
+
+        if args.command == "import-vba":
+            workbook_path = Path(args.workbook).expanduser().resolve()
+            input_dir = Path(args.input).expanduser().resolve()
+            import_vba_project(workbook_path=workbook_path, input_dir=input_dir)
+            print(f"Imported VBA components from {input_dir} into {workbook_path}")
+            return 0
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Exported workbook snapshot to {output_dir}")
-    return 0
+    parser.print_help()
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -90,6 +100,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         required=True,
         help="Destination folder for the exported workbook snapshot.",
+    )
+
+    import_parser = subparsers.add_parser(
+        "import-vba",
+        help="Import VBA components from an exported snapshot back into a workbook.",
+    )
+    import_parser.add_argument("workbook", help="Path to the target .xlsm workbook.")
+    import_parser.add_argument(
+        "-i",
+        "--input",
+        required=True,
+        help="Source folder containing workbook.json and macros\\ from a previous export.",
     )
 
     return parser
@@ -374,6 +396,189 @@ def export_power_queries(workbook_path: Path, output_dir: Path) -> list[dict[str
         close_excel_resources(workbook=workbook, excel=excel)
 
 
+def import_vba_project(workbook_path: Path, input_dir: Path) -> None:
+    if not workbook_path.exists():
+        raise FileNotFoundError(f"Workbook not found: {workbook_path}")
+    if not input_dir.exists():
+        raise FileNotFoundError(f"Input snapshot not found: {input_dir}")
+
+    manifest_path = input_dir / "workbook.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Snapshot manifest not found: {manifest_path}")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    components = manifest.get("vba_components")
+    if not isinstance(components, list):
+        raise RuntimeError(f"Snapshot manifest has no vba_components list: {manifest_path}")
+
+    excel = None
+    workbook = None
+    should_close_workbook = False
+    should_quit_excel = False
+
+    try:
+        excel, workbook, should_close_workbook, should_quit_excel = open_workbook_for_vba_import(
+            workbook_path=workbook_path,
+        )
+
+        try:
+            vb_project = workbook.VBProject
+        except Exception as exc:
+            raise RuntimeError(
+                "Unable to import VBA components. In Excel, enable "
+                "'Trust access to the VBA project object model' and make sure the workbook is not protected."
+            ) from exc
+
+        for component_entry in components:
+            import_vba_component(
+                vb_project=vb_project,
+                input_dir=input_dir,
+                component_entry=component_entry,
+            )
+
+        workbook.Save()
+    finally:
+        close_excel_resources(
+            workbook=workbook,
+            excel=excel,
+            close_workbook=should_close_workbook,
+            quit_excel=should_quit_excel,
+        )
+
+
+def import_vba_component(vb_project: Any, input_dir: Path, component_entry: dict[str, Any]) -> None:
+    component_name = component_entry.get("name")
+    component_type = component_entry.get("type")
+    relative_path = component_entry.get("path")
+
+    if not isinstance(component_name, str) or not component_name:
+        raise RuntimeError(f"Invalid VBA component name in manifest entry: {component_entry!r}")
+    if not isinstance(component_type, str) or not component_type:
+        raise RuntimeError(f"Invalid VBA component type in manifest entry: {component_entry!r}")
+    if not isinstance(relative_path, str) or not relative_path:
+        raise RuntimeError(f"Invalid VBA component path in manifest entry: {component_entry!r}")
+
+    source_path = input_dir / Path(relative_path)
+    if not source_path.exists():
+        raise FileNotFoundError(f"VBA component file not found: {source_path}")
+
+    if component_type == "document_module":
+        replace_document_module_code(
+            vb_project=vb_project,
+            component_name=component_name,
+            source_path=source_path,
+        )
+        return
+
+    existing_component = find_vba_component(vb_project=vb_project, component_name=component_name)
+    if existing_component is not None:
+        if existing_component.Type == 100:
+            raise RuntimeError(
+                f"Cannot replace document module '{component_name}' with imported component type '{component_type}'."
+            )
+        vb_project.VBComponents.Remove(existing_component)
+
+    vb_project.VBComponents.Import(str(source_path))
+
+
+def replace_document_module_code(vb_project: Any, component_name: str, source_path: Path) -> None:
+    component = find_vba_component(vb_project=vb_project, component_name=component_name)
+    if component is None:
+        raise RuntimeError(f"Document module not found in workbook: {component_name}")
+
+    source_code = strip_vba_export_metadata(read_vba_source_text(source_path))
+    code_module = component.CodeModule
+    line_count = code_module.CountOfLines
+
+    if line_count > 0:
+        code_module.DeleteLines(1, line_count)
+    if source_code:
+        code_module.AddFromString(source_code)
+
+
+def find_vba_component(vb_project: Any, component_name: str) -> Any | None:
+    for index in range(1, vb_project.VBComponents.Count + 1):
+        component = vb_project.VBComponents.Item(index)
+        if str(component.Name).lower() == component_name.lower():
+            return component
+    return None
+
+
+def strip_vba_export_metadata(content: str) -> str:
+    lines = content.splitlines()
+    result: list[str] = []
+    index = 0
+
+    if index < len(lines) and lines[index].startswith("VERSION "):
+        index += 1
+
+    if index < len(lines) and lines[index].strip() == "BEGIN":
+        index += 1
+        while index < len(lines) and lines[index].strip() != "END":
+            index += 1
+        if index < len(lines) and lines[index].strip() == "END":
+            index += 1
+
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("Attribute VB_"):
+            index += 1
+            continue
+        result.append(line)
+        index += 1
+
+    return "\n".join(result).strip()
+
+
+def read_vba_source_text(path: Path) -> str:
+    raw = path.read_bytes()
+
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+
+    raise RuntimeError(f"Unable to decode VBA source file: {path}")
+
+
+def open_workbook_for_vba_import(workbook_path: Path) -> tuple[Any, Any, bool, bool]:
+    workbook_key = normalize_path_key(workbook_path)
+    excel = get_running_excel_app()
+
+    if excel is not None:
+        workbook = find_open_workbook(excel=excel, workbook_key=workbook_key)
+        if workbook is not None:
+            return excel, workbook, False, False
+
+    excel = create_excel_app()
+    workbook = open_excel_workbook(
+        excel=excel,
+        workbook_path=workbook_path,
+        read_only=False,
+    )
+    return excel, workbook, True, True
+
+
+def get_running_excel_app() -> Any | None:
+    try:
+        return win32com.client.GetActiveObject("Excel.Application")
+    except Exception:
+        return None
+
+
+def find_open_workbook(excel: Any, workbook_key: str) -> Any | None:
+    for index in range(1, excel.Workbooks.Count + 1):
+        workbook = excel.Workbooks.Item(index)
+        if normalize_path_key(workbook.FullName) == workbook_key:
+            return workbook
+    return None
+
+
+def normalize_path_key(path_value: Any) -> str:
+    return os.path.normcase(os.path.normpath(str(path_value)))
+
+
 def create_excel_app() -> Any:
     excel = win32com.client.DispatchEx("Excel.Application")
     excel.Visible = False
@@ -388,21 +593,26 @@ def create_excel_app() -> Any:
     return excel
 
 
-def open_excel_workbook(excel: Any, workbook_path: Path) -> Any:
+def open_excel_workbook(excel: Any, workbook_path: Path, read_only: bool = True) -> Any:
     return excel.Workbooks.Open(
         str(workbook_path),
         UpdateLinks=0,
-        ReadOnly=True,
+        ReadOnly=read_only,
         IgnoreReadOnlyRecommended=True,
         AddToMru=False,
         Notify=False,
     )
 
 
-def close_excel_resources(workbook: Any, excel: Any) -> None:
-    if workbook is not None:
+def close_excel_resources(
+    workbook: Any,
+    excel: Any,
+    close_workbook: bool = True,
+    quit_excel: bool = True,
+) -> None:
+    if workbook is not None and close_workbook:
         workbook.Close(SaveChanges=False)
-    if excel is not None:
+    if excel is not None and quit_excel:
         excel.Quit()
 
 
