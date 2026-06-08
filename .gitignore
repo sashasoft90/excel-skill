@@ -14,3 +14,4 @@ wheels/
 
 # Rust build outputs
 /rust_cli/target/
+/.agent-work/

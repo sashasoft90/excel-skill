@@ -61,6 +61,12 @@ Run the Rust export:
 cargo run --manifest-path .\rust_cli\Cargo.toml -- export .\MyWorkbook.xlsm --output .\excel_snapshot_rs
 ```
 
+Run `import-vba` through the Rust CLI:
+
+```powershell
+cargo run --manifest-path .\rust_cli\Cargo.toml -- import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
+```
+
 Current migration status:
 
 - `export` is available in Rust for workbook metadata, defined names, worksheets, tables, and free cells.

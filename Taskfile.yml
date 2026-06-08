@@ -33,3 +33,12 @@ tasks:
         - OUTPUT
     cmds:
       - cargo run --manifest-path .\rust_cli\Cargo.toml -- export "{{.WORKBOOK}}" --output "{{.OUTPUT}}"
+
+  rust-import-vba:
+    desc: Import VBA into a workbook through the Rust CLI fallback path
+    requires:
+      vars:
+        - WORKBOOK
+        - INPUT
+    cmds:
+      - cargo run --manifest-path .\rust_cli\Cargo.toml -- import-vba "{{.WORKBOOK}}" --input "{{.INPUT}}"
