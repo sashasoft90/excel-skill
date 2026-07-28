@@ -1,0 +1,14 @@
+{
+  "name": "Pivot",
+  "path": "worksheets/Pivot",
+  "state": "visible",
+  "dimensions": "A3:E4",
+  "max_row": 4,
+  "max_column": 5,
+  "has_structured_ranges": false,
+  "tables": [],
+  "pivot_ranges": [
+    "A3:B4",
+    "D3:E4"
+  ]
+}

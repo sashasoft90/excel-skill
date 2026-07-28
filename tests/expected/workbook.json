@@ -1,0 +1,65 @@
+{
+  "workbook": "fixture.xlsm",
+  "worksheets": [
+    {
+      "name": "Table",
+      "path": "worksheets/Table",
+      "state": "visible",
+      "tables": [
+        "Tabelle1"
+      ]
+    },
+    {
+      "name": "Pivot",
+      "path": "worksheets/Pivot",
+      "state": "visible",
+      "tables": []
+    },
+    {
+      "name": "PowerQuery",
+      "path": "worksheets/PowerQuery",
+      "state": "visible",
+      "tables": [
+        "Tabelle1_1"
+      ]
+    }
+  ],
+  "vba_components": [
+    {
+      "name": "DieseArbeitsmappe",
+      "type": "document_module",
+      "path": "macros/DieseArbeitsmappe.cls"
+    },
+    {
+      "name": "Tabelle1",
+      "type": "document_module",
+      "path": "macros/Tabelle1.cls"
+    },
+    {
+      "name": "Tabelle2",
+      "type": "document_module",
+      "path": "macros/Tabelle2.cls"
+    },
+    {
+      "name": "Tabelle3",
+      "type": "document_module",
+      "path": "macros/Tabelle3.cls"
+    },
+    {
+      "name": "Modul1",
+      "type": "standard_module",
+      "path": "macros/Modul1.bas"
+    },
+    {
+      "name": "Klasse1",
+      "type": "class_module",
+      "path": "macros/Klasse1.cls"
+    }
+  ],
+  "power_queries": [
+    {
+      "name": "Tabelle1",
+      "path": "power_query/Tabelle1.pq"
+    }
+  ]
+}

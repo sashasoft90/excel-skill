@@ -1,0 +1,34 @@
+[
+  {
+    "cell": "A3",
+    "value": "Summe von Col1"
+  },
+  {
+    "cell": "B3",
+    "value": "Summe von Col2"
+  },
+  {
+    "cell": "D3",
+    "value": "Summe von Col2"
+  },
+  {
+    "cell": "E3",
+    "value": "Summe von ColFormel"
+  },
+  {
+    "cell": "A4",
+    "value": 4
+  },
+  {
+    "cell": "B4",
+    "value": 6
+  },
+  {
+    "cell": "D4",
+    "value": 6
+  },
+  {
+    "cell": "E4",
+    "value": 10
+  }
+]

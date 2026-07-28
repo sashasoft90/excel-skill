@@ -1,0 +1,27 @@
+[
+  {
+    "name": "ExterneDaten_1",
+    "scope": "PowerQuery",
+    "formula": "PowerQuery!$A$1:$C$4",
+    "destinations": [
+      {
+        "sheet": "PowerQuery",
+        "ref": "$A$1:$C$4"
+      }
+    ],
+    "hidden": true,
+    "type": "RANGE"
+  },
+  {
+    "name": "var_Value_Outsize_Tabel",
+    "scope": "workbook",
+    "formula": "Table!$E$3",
+    "destinations": [
+      {
+        "sheet": "Table",
+        "ref": "$E$3"
+      }
+    ],
+    "type": "RANGE"
+  }
+]
