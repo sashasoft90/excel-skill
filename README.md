@@ -1,8 +1,9 @@
-# Excel VBA exporter
+# Excel Skill Cli
 
-A CLI that exports an Excel workbook into diff-friendly files, so workbook changes
-show up as normal file diffs in Git — and imports VBA source from such a snapshot
-back into a workbook.
+Put Excel workbooks under version control. `export` writes a workbook out as
+diff-friendly files, so changes show up as ordinary Git diffs instead of an
+unreviewable binary blob; `import-vba` writes VBA source from such a snapshot back
+into the workbook.
 
 ## What it exports
 
@@ -116,6 +117,50 @@ excel_snapshot\
   timestamp into them and leaves string padding uninitialized, so they differ on
   every export even when nothing changed. Workbooks with forms will show those files
   as modified in Git; see [`docs/TODO.md`](docs/TODO.md).
+
+## Compatibility
+
+Two things are versioned here, on purpose, and they move independently.
+
+### The tool follows semantic versioning
+
+`MAJOR.MINOR.PATCH`, covering the **command line surface**: subcommand names, their
+arguments and flags. Removing or renaming any of them is a major release.
+
+### The snapshot format has its own version
+
+`workbook.json` carries `format_version`. That is the number to reason about when a
+snapshot is committed to a repository:
+
+- A tool reads any snapshot whose `format_version` is **at or below** its own.
+- It **refuses** a newer one, with a message telling you to update — it never guesses
+  at a format it does not know.
+- `workbook.json` also records `generated_by`, so the producing version is visible in
+  the diff.
+
+So **upgrading is always safe**. Downgrading is not: an older build refuses a newer
+snapshot, and you re-export with the older build to go back.
+
+A change to the exported files bumps `format_version` and ships as a **minor**
+release, not a major one. That is a deliberate choice: older snapshots keep being
+readable, and the only failure mode — an old tool meeting a new snapshot — is an
+explicit refusal rather than silent corruption. When a re-export crosses a format
+version, the tool says so up front, because the resulting diff looks like the whole
+workbook changed when nothing did.
+
+### What is not promised
+
+- **Byte-for-byte stability of the export between versions.** A minor release may
+  change the snapshot; that is exactly what `format_version` is for. Pin the version
+  if you need identical output over time.
+- **Reproducible `.frx`.** Excel's own exporter writes UserForm resources
+  differently on every run. Not a version guarantee this project can make — see
+  [`docs/TODO.md`](docs/TODO.md).
+- **The order of `vba_components` in `workbook.json` after an `import-vba`.** Excel
+  moves re-imported components to the end of its collection. Nothing is lost.
+- **A library API.** This is a binary, not a crate to depend on. The Rust modules are
+  internal and change freely.
+- **Anything without Windows and Excel.** There is no fallback mode.
 
 ## Using it with an AI coding agent
 

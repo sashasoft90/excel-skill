@@ -65,6 +65,25 @@ When you intend to change the output format, regenerate the snapshot with
 `task accept-snapshot` and **review that diff carefully** — it is the only thing
 standing between a deliberate format change and a silent regression.
 
+## The compatibility contract
+
+`README.md` has a **Compatibility** section that is a promise to users, not a
+description. Before changing anything user-visible, check it still holds:
+
+- The **CLI surface** — subcommand names, arguments, flags — follows semver. Renaming
+  or removing one is a major release.
+- The **snapshot format** is versioned separately by `format_version`. Changing the
+  exported files means bumping `SNAPSHOT_FORMAT_VERSION` and shipping a **minor**
+  release. That is only defensible because an older build *refuses* a newer snapshot
+  instead of misreading it — keep that check working (`import_vba_project`), and keep
+  reading older formats.
+- Byte-for-byte export stability across versions is explicitly **not** promised, so a
+  deliberate format change is allowed. Silent format changes are not: bump the version
+  and let `warn_on_format_change` fire.
+
+If a change cannot fit those rules, the honest move is a major release, not quietly
+widening what the README claims.
+
 ## Releasing
 
 Distribution is GitHub Releases only — no package manager. `.github/workflows/release.yml`
