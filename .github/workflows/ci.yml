@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    # Windows-only crate: it links against the Windows COM APIs.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      # Only the unit tests. tests/golden.rs drives Excel through COM, and GitHub's
+      # runners have no Office installed — it has to be run on a machine that does.
+      - name: Unit tests
+        run: cargo test --bins
+
+      - name: Build
+        run: cargo build --release

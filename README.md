@@ -24,13 +24,33 @@ This targets `.xlsm` and `.xlsx` workbooks on Windows.
 - In Excel: enable **Trust access to the VBA project object model**
   (Trust Center → Macro Settings), needed for anything touching VBA
 
-## Build
+## Install
+
+```powershell
+irm https://github.com/sashasoft90/excel-skill/releases/latest/download/install.ps1 | iex
+```
+
+The same command installs and updates. It puts a single self-contained executable in
+`%LOCALAPPDATA%\Programs\excel-skill-cli`, adds it to your PATH, and verifies the
+download against the published SHA256 — all per-user, no administrator rights needed.
+
+Add `-InstallSkill` to also drop the AI agent skill into the current repository:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/sashasoft90/excel-skill/releases/latest/download/install.ps1))) -InstallSkill
+```
+
+Or grab `excel-skill-cli.exe` from the [latest
+release](https://github.com/sashasoft90/excel-skill/releases/latest) and put it on your
+PATH yourself.
+
+### Building from source
 
 ```powershell
 cargo build --release
 ```
 
-The result is a single self-contained `target\release\excel-skill-cli.exe`.
+The result is `target\release\excel-skill-cli.exe`.
 
 ## Usage
 

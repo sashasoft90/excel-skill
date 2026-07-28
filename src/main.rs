@@ -60,6 +60,13 @@ static ELAPSED_TIME_GROUP: LazyLock<Regex> =
 
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
+/// Layout version of the exported snapshot.
+///
+/// Bump this whenever the exported files change shape, so an older binary refuses a
+/// newer snapshot instead of silently rewriting it in the old format. It is written
+/// into `workbook.json`, which is the only place a reader can find it.
+const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+
 #[derive(Parser)]
 #[command(
     name = "excel-skill-cli",
@@ -131,6 +138,12 @@ struct WorksheetEntry {
 
 #[derive(Serialize)]
 struct WorkbookManifest {
+    /// Kept first so it is trivially greppable, and so a reader can decide whether it
+    /// understands the rest of the file before parsing it.
+    format_version: u32,
+    /// Which build produced this snapshot. Shows up as a one-line diff when a client
+    /// upgrades, which is how a version change becomes visible in Git history.
+    generated_by: String,
     workbook: String,
     worksheets: Vec<WorksheetEntry>,
     vba_components: Vec<Value>,
@@ -248,6 +261,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         bail!("Workbook not found: {}", workbook_path.display());
     }
 
+    // Must happen before the directory is recreated — that destroys the evidence.
+    warn_on_format_change(output_dir);
     recreate_directory(output_dir)?;
 
     let mut workbook = xlsx::read(workbook_path)
@@ -270,6 +285,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
     )?;
 
     let mut manifest = WorkbookManifest {
+        format_version: SNAPSHOT_FORMAT_VERSION,
+        generated_by: format!("excel-skill-cli {}", env!("CARGO_PKG_VERSION")),
         workbook: workbook_path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -321,6 +338,33 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
     Ok(())
+}
+
+/// Warns when the folder already holds a snapshot written in a different format.
+///
+/// Re-exporting rewrites every file, so a format change shows up in Git as if all the
+/// content changed. Saying so up front is the difference between "expected, one-time"
+/// and an afternoon spent hunting a phantom regression.
+fn warn_on_format_change(output_dir: &Path) {
+    let Ok(contents) = fs::read(output_dir.join("workbook.json")) else {
+        return;
+    };
+    let Ok(existing) = serde_json::from_slice::<Value>(&contents) else {
+        return;
+    };
+
+    // A snapshot written before the field existed reports 0.
+    let existing_version = existing
+        .get("format_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    if existing_version != u64::from(SNAPSHOT_FORMAT_VERSION) {
+        eprintln!(
+            "warning: the existing snapshot is in format {existing_version}, writing format {SNAPSHOT_FORMAT_VERSION}.\n\
+             warning: the resulting diff is a one-time format change, not necessarily a change to the workbook."
+        );
+    }
 }
 
 fn recreate_directory(path: &Path) -> Result<()> {

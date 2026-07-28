@@ -36,6 +36,9 @@ struct PowerQueryEntry {
 
 #[derive(Deserialize)]
 struct SnapshotManifest {
+    /// Absent in snapshots written before the field existed, which report 0.
+    #[serde(default)]
+    format_version: u32,
     #[serde(default)]
     vba_components: Vec<SnapshotVbaComponentEntry>,
 }
@@ -174,6 +177,17 @@ pub fn import_vba_project(workbook_path: &Path, input_dir: &Path) -> Result<()> 
 
     let manifest: SnapshotManifest = serde_json::from_slice(&fs::read(&manifest_path)?)
         .with_context(|| format!("Failed to parse {}", manifest_path.display()))?;
+
+    // Refuse rather than guess: a newer snapshot may describe components in a way
+    // this build would misread, and a botched VBA import is destructive.
+    if manifest.format_version > crate::SNAPSHOT_FORMAT_VERSION {
+        bail!(
+            "This snapshot is in format {} but this build only understands up to {}. \
+             Update excel-skill-cli, or export the snapshot again with this version.",
+            manifest.format_version,
+            crate::SNAPSHOT_FORMAT_VERSION
+        );
+    }
 
     let _com = ComGuard::init()?;
     let workbook = open_workbook_for_vba_import(workbook_path)?;
