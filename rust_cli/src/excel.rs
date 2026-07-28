@@ -9,13 +9,16 @@ use serde_json::Value;
 use windows::Win32::System::Com::IDispatch;
 
 use crate::com::{
-    ComGuard, call_get, call_method, get_active_object, get_property, put_property, to_dispatch, to_i32,
-    to_string, var_bool, var_dispatch, var_i32, var_str,
+    ComGuard, call_get, call_method, call_method_with_args, get_active_object, get_property,
+    get_property_opt, put_property, to_dispatch, to_i32, to_string, var_bool, var_dispatch,
+    var_i32, var_str,
 };
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
 const EXCEL_APPLICATION: &str = "Excel.Application";
 const VBEXT_DOCUMENT_MODULE: i32 = 100;
+/// Prefix `Path::canonicalize` adds on Windows.
+const VERBATIM_PREFIX: &str = r"\\?\";
 
 #[derive(Serialize)]
 struct VbaComponentEntry {
@@ -70,10 +73,28 @@ impl Drop for ExcelWorkbook {
     }
 }
 
-pub fn export_vba_components(workbook_path: &Path, output_dir: &Path) -> Result<Vec<Value>> {
+/// Everything the snapshot can only get through Excel automation.
+pub struct ComArtifacts {
+    pub vba_components: Vec<Value>,
+    pub power_queries: Vec<Value>,
+}
+
+/// Exports VBA components and Power Query queries in a single Excel session.
+///
+/// Both live behind COM, and starting Excel is by far the slowest part of an
+/// export, so the workbook is opened once and reused for both.
+pub fn export_com_artifacts(workbook_path: &Path, output_dir: &Path) -> Result<ComArtifacts> {
     let _com = ComGuard::init()?;
     let workbook = open_owned_workbook(workbook_path, true)?;
-    let vb_project = get_vb_project(&workbook.workbook)?;
+
+    Ok(ComArtifacts {
+        vba_components: export_vba_components(&workbook.workbook, output_dir)?,
+        power_queries: export_power_queries(&workbook.workbook, output_dir)?,
+    })
+}
+
+fn export_vba_components(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<Value>> {
+    let vb_project = get_vb_project(workbook)?;
     let vb_components = to_dispatch(&get_property(&vb_project, "VBComponents")?)?;
     let count = to_i32(&get_property(&vb_components, "Count")?)?;
 
@@ -88,7 +109,7 @@ pub fn export_vba_components(workbook_path: &Path, output_dir: &Path) -> Result<
         let name = to_string(&get_property(&component, "Name")?)?;
         let component_type = to_i32(&get_property(&component, "Type")?)?;
         let file_name = uniquify_filename(
-            make_safe_filename(&name, component_suffix(component_type))?,
+            make_safe_filename(&name, component_suffix(component_type)),
             &mut seen_files,
         );
         let export_path = macros_dir.join(&file_name);
@@ -107,10 +128,13 @@ pub fn export_vba_components(workbook_path: &Path, output_dir: &Path) -> Result<
     Ok(exported)
 }
 
-pub fn export_power_queries(workbook_path: &Path, output_dir: &Path) -> Result<Vec<Value>> {
-    let _com = ComGuard::init()?;
-    let workbook = open_owned_workbook(workbook_path, true)?;
-    let queries = to_dispatch(&get_property(&workbook.workbook, "Queries")?)?;
+fn export_power_queries(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<Value>> {
+    // Older Excel versions and non-xlsx formats have no Queries collection at
+    // all; that is an absence of Power Query, not an export failure.
+    let Some(queries) = get_property_opt(workbook, "Queries")? else {
+        return Ok(Vec::new());
+    };
+    let queries = to_dispatch(&queries)?;
     let count = to_i32(&get_property(&queries, "Count")?)?;
 
     let power_query_dir = output_dir.join("power_query");
@@ -122,7 +146,7 @@ pub fn export_power_queries(workbook_path: &Path, output_dir: &Path) -> Result<V
     for index in 1..=count {
         let query = to_dispatch(&call_get(&queries, "Item", vec![var_i32(index)])?)?;
         let name = to_string(&get_property(&query, "Name")?)?;
-        let file_name = uniquify_filename(make_safe_filename(&name, ".pq")?, &mut seen_files);
+        let file_name = uniquify_filename(make_safe_filename(&name, ".pq"), &mut seen_files);
         let formula = to_string(&get_property(&query, "Formula")?)?;
         write_text(&power_query_dir.join(&file_name), formula.trim())?;
 
@@ -180,17 +204,19 @@ fn open_owned_workbook(workbook_path: &Path, read_only: bool) -> Result<ExcelWor
 }
 
 fn open_workbook_for_vba_import(workbook_path: &Path) -> Result<ExcelWorkbook> {
-    let workbook_key = normalize_path_key(workbook_path)?;
+    let workbook_key = normalize_path_key(workbook_path);
 
-    if let Some(excel) = get_running_excel_app() {
-        if let Some(workbook) = find_open_workbook(&excel, &workbook_key)? {
-            return Ok(ExcelWorkbook {
-                excel,
-                workbook,
-                close_workbook: false,
-                quit_excel: false,
-            });
-        }
+    // A workbook already open in Excel is imported into in place, leaving that
+    // instance running afterwards.
+    if let Some(excel) = get_running_excel_app()
+        && let Some(workbook) = find_open_workbook(&excel, &workbook_key)?
+    {
+        return Ok(ExcelWorkbook {
+            excel,
+            workbook,
+            close_workbook: false,
+            quit_excel: false,
+        });
     }
 
     open_owned_workbook(workbook_path, false)
@@ -211,19 +237,21 @@ fn create_excel_app() -> Result<IDispatch> {
 
 fn open_excel_workbook(excel: &IDispatch, workbook_path: &Path, read_only: bool) -> Result<IDispatch> {
     let workbooks = to_dispatch(&get_property(excel, "Workbooks")?)?;
-    let absolute_workbook_path = workbook_path
-        .canonicalize()
-        .unwrap_or_else(|_| workbook_path.to_path_buf());
-    let workbook_path_str = absolute_workbook_path
-        .to_str()
-        .context("Workbook path is not valid UTF-8")?;
-    let workbook = call_method(
+    let workbook_path_str = excel_path_string(workbook_path)?;
+    let workbook_path_str = workbook_path_str.as_str();
+    let workbook = call_method_with_args(
         &workbooks,
         "Open",
+        vec![var_str(workbook_path_str)],
+        // Do not refresh external links, do not honour a "read-only recommended"
+        // flag with a modal prompt, do not notify when the file is locked, and do
+        // not touch the user's recent-files list.
         vec![
-            var_bool(read_only),
-            var_i32(0),
-            var_str(workbook_path_str),
+            ("UpdateLinks", var_i32(0)),
+            ("ReadOnly", var_bool(read_only)),
+            ("IgnoreReadOnlyRecommended", var_bool(true)),
+            ("Notify", var_bool(false)),
+            ("AddToMru", var_bool(false)),
         ],
     )?;
     to_dispatch(&workbook)
@@ -241,7 +269,7 @@ fn find_open_workbook(excel: &IDispatch, workbook_key: &str) -> Result<Option<ID
     for index in 1..=count {
         let workbook = to_dispatch(&call_get(&workbooks, "Item", vec![var_i32(index)])?)?;
         let full_name = to_string(&get_property(&workbook, "FullName")?)?;
-        if normalize_path_key(Path::new(&full_name))? == workbook_key {
+        if normalize_path_key(Path::new(&full_name)) == workbook_key {
             return Ok(Some(workbook));
         }
     }
@@ -429,11 +457,27 @@ fn manifest_relative_path(relative_path: &str) -> PathBuf {
     path
 }
 
-fn normalize_path_key(path: &Path) -> Result<String> {
-    let canonical = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf());
-    Ok(canonical.to_string_lossy().to_lowercase())
+/// Renders a path in the form Excel automation accepts.
+///
+/// Excel cannot open a `\\?\`-prefixed verbatim path — `Workbooks.Open` fails
+/// with a bare "the Open method could not be executed" — so the prefix is
+/// stripped. The path must already be absolute.
+fn excel_path_string(path: &Path) -> Result<String> {
+    let text = path
+        .to_str()
+        .with_context(|| format!("Path is not valid UTF-8: {}", path.display()))?;
+    Ok(text.strip_prefix(VERBATIM_PREFIX).unwrap_or(text).to_string())
+}
+
+/// Builds a comparable key for a workbook path.
+///
+/// `canonicalize` resolves `..`, 8.3 short names and symlinks, but on Windows it
+/// also prefixes the result with `\\?\`, which Excel's `Workbook.FullName` never
+/// carries — so the prefix is stripped before comparing the two.
+fn normalize_path_key(path: &Path) -> String {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy();
+    text.strip_prefix(VERBATIM_PREFIX).unwrap_or(&text).to_lowercase()
 }
 
 #[cfg(test)]

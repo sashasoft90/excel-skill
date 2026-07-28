@@ -9,14 +9,13 @@
 use std::ptr;
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::DISP_E_PARAMNOTFOUND;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize,
     COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
     DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, IDispatch,
 };
 use windows::Win32::System::Ole::GetActiveObject;
-use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_ERROR};
+use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, GUID, HSTRING, Interface, PCWSTR};
 
 /// Well-known DISPID used to mark the value argument of a property-put call.
@@ -99,7 +98,8 @@ fn invoke_raw(
     mut args: Vec<VARIANT>,
     mut named_dispids: Vec<i32>,
 ) -> Result<VARIANT> {
-    let mut params = DISPPARAMS {
+    // `params` only points at the argument buffers; Invoke takes it as const.
+    let params = DISPPARAMS {
         rgvarg: if args.is_empty() {
             ptr::null_mut()
         } else {
@@ -124,7 +124,7 @@ fn invoke_raw(
             &GUID::zeroed(),
             LOCALE_NEUTRAL,
             flags,
-            &mut params,
+            &params,
             Some(&mut result),
             Some(&mut excep),
             Some(&mut arg_error),
@@ -151,6 +151,23 @@ pub fn get_property(dispatch: &IDispatch, name: &str) -> Result<VARIANT> {
         Vec::new(),
         Vec::new(),
     )
+}
+
+/// Reads a property that the object may not implement at all, the equivalent of
+/// `getattr(obj, name, None)`. Returns `Ok(None)` when the member does not
+/// exist; a member that exists but fails to evaluate still returns `Err`.
+pub fn get_property_opt(dispatch: &IDispatch, name: &str) -> Result<Option<VARIANT>> {
+    let Ok(ids) = get_ids(dispatch, &[name]) else {
+        return Ok(None);
+    };
+    invoke_raw(
+        dispatch,
+        ids[0],
+        DISPATCH_FLAGS(DISPATCH_METHOD.0 | DISPATCH_PROPERTYGET.0),
+        Vec::new(),
+        Vec::new(),
+    )
+    .map(Some)
 }
 
 /// Reads an indexed/default property or method result (`object.Item(i)`).
@@ -188,6 +205,34 @@ pub fn call_method(dispatch: &IDispatch, name: &str, args: Vec<VARIANT>) -> Resu
     invoke_raw(dispatch, ids[0], DISPATCH_METHOD, reversed, Vec::new())
 }
 
+/// Calls a method with leading positional arguments and named optional ones
+/// (`Workbooks.Open(path, ReadOnly:=True, AddToMru:=False)`).
+///
+/// Prefer this over [`call_method`] for the Excel object model: methods like
+/// `Workbooks.Open` have a dozen optional parameters, so addressing them by name
+/// avoids counting placeholders and stays correct if the order changes. Required
+/// parameters stay positional — Excel rejects `Filename` passed by name.
+///
+/// `DISPPARAMS` wants the named argument values first, paired index-wise with
+/// `rgdispidNamedArgs`, and the positional ones after them in reverse order.
+pub fn call_method_with_args(
+    dispatch: &IDispatch,
+    name: &str,
+    positional: Vec<VARIANT>,
+    named: Vec<(&str, VARIANT)>,
+) -> Result<VARIANT> {
+    let mut members = Vec::with_capacity(named.len() + 1);
+    members.push(name);
+    members.extend(named.iter().map(|(arg_name, _)| *arg_name));
+
+    let ids = get_ids(dispatch, &members)?;
+
+    let mut values: Vec<VARIANT> = named.into_iter().map(|(_, value)| value).collect();
+    values.extend(positional.into_iter().rev());
+
+    invoke_raw(dispatch, ids[0], DISPATCH_METHOD, values, ids[1..].to_vec())
+}
+
 pub fn var_str(value: &str) -> VARIANT {
     VARIANT::from(value)
 }
@@ -202,22 +247,6 @@ pub fn var_bool(value: bool) -> VARIANT {
 
 pub fn var_dispatch(value: IDispatch) -> VARIANT {
     VARIANT::from(value)
-}
-
-pub fn var_missing() -> VARIANT {
-    VARIANT {
-        Anonymous: VARIANT_0 {
-            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
-                vt: VT_ERROR,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: VARIANT_0_0_0 {
-                    scode: DISP_E_PARAMNOTFOUND.0,
-                },
-            }),
-        },
-    }
 }
 
 pub fn to_dispatch(value: &VARIANT) -> Result<IDispatch> {

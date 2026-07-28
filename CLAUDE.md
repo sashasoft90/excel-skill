@@ -8,7 +8,11 @@ A CLI that exports an Excel workbook (`.xlsm`/`.xlsx`) into a folder of diff-fri
 
 Two parallel implementations exist:
 - `main.py` — the reference Python implementation (single module, packaged as console script `excel-vba-export`).
-- `rust_cli/` — a Rust port that is now feature-complete for both `export` and `import-vba`, including native COM automation. It does **not** shell out to Python (the README still claims a Python fallback — that claim is stale).
+- `rust_cli/` — a Rust port of both `export` and `import-vba`, including native COM automation. It does **not** shell out to Python.
+
+The two produce byte-identical snapshots on a real workbook except for the
+differences listed under "Current migration status" in `README.md` — read that
+before assuming a diff between them is a bug you just introduced.
 
 The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
 
@@ -72,6 +76,59 @@ The output directory is **recreated on every run** (`recreate_directory`) — th
 - All other types are removed from `VBComponents` and re-`Import`ed from file.
 - Replacing an existing document module with a non-document type is a hard error.
 - If the target workbook is already open in Excel, the import goes into that live instance and does not close it (`GetActiveObject` + `FullName` match); otherwise a private Excel instance is created, the file opened read-write, saved, and closed.
+
+## Traps
+
+Each of these cost real debugging time; none is discoverable from the API surface.
+
+**Excel COM rejects `\\?\` paths.** `Path::canonicalize` adds that prefix on
+Windows, and `Workbooks.Open` then fails with nothing but "the Open method of the
+Workbooks object could not be executed". Paths handed to Excel must be absolute
+(Excel resolves relative ones against *its* working directory, not yours) and
+free of the prefix — see `excel_path_string` in `rust_cli/src/excel.rs`.
+
+**`Workbooks.Open` needs its filename positional.** Passing `Filename` as a named
+COM argument fails; the optional flags must be named. Hence
+`call_method_with_args`, which takes both.
+
+**openpyxl mutates the worksheet while you read it.** `sheet["A1"]` and
+`sheet.iter_rows(...)` *create* the cells they touch, so `max_row`,
+`max_column` and `calculate_dimension()` change depending on what the exporter
+already read. `main.py` builds `sheet.json` after reading cells and therefore
+reports an inflated used range.
+
+**umya-spreadsheet surprises**, all verified against 2.3.3:
+- `Worksheet::get_sheet_state()` returns a field the reader never fills — always
+  empty. The real value is `get_state()`, an enum needing `EnumTrait` in scope.
+- Defined names are split: sheet-scoped ones and ones whose address names a sheet
+  live on that `Worksheet`, only the rest on the `Spreadsheet`. Reading just
+  `Spreadsheet::get_defined_names()` loses most of them.
+- `Worksheet::get_pivot_tables()` is `pub(crate)`, so pivot ranges are
+  unreachable from outside the crate.
+- A cell holding an empty shared string decays to `CellRawValue::Empty`,
+  indistinguishable from a blank cell.
+- `calculate_worksheet_dimension()` always anchors at A1; openpyxl spans the
+  populated cells instead.
+- `helper::date::excel_to_date_time_object` treats a serial below 1 as a *Unix*
+  timestamp, so sub-day values must be formatted by hand.
+
+**Normalize newlines from XML, never from COM.** XML parsers must collapse CRLF,
+which openpyxl gets for free and quick-xml (under umya) does not — multi-line
+formulas arrive with CRLF and need `normalize_newlines`. Power Query text comes
+from COM, where Python does *not* normalize, so normalizing it would create a
+new divergence.
+
+**`.frx` exports are not reproducible.** Excel's `VBComponent.Export` writes
+different bytes for UserForm resources on every run; two consecutive runs of the
+*same* CLI differ. Exclude them when comparing snapshots.
+
+**Importing VBA reorders `VBComponents`.** Non-document components are removed
+and re-imported, so they land at the end and `workbook.json`'s
+`vba_components` order churns after every `import-vba`. Nothing is lost.
+
+**This machine's Excel is German-localized.** COM calls taking a formula string
+(`Names.Add`, `Range.Formula`) expect localized separators, so `=0.19` is
+rejected while `=19` works.
 
 ## Conventions
 

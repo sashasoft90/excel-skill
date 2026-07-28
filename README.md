@@ -69,9 +69,31 @@ cargo run --manifest-path .\rust_cli\Cargo.toml -- import-vba .\MyWorkbook.xlsm 
 
 Current migration status:
 
-- `export` is available in Rust for workbook metadata, defined names, worksheets, tables, and free cells.
-- During Rust `export`, VBA components and Power Query exports are currently filled through the existing Python implementation.
-- Rust `import-vba` now delegates to the existing Python implementation as a fallback path.
+Both `export` and `import-vba` are implemented natively in Rust, including the
+Excel automation for VBA and Power Query — nothing calls back into Python.
+
+Verified against a real workbook (39 VBA components, 19 tables, 166 defined
+names, 12 Power Query queries): macros, `.pq` queries, worksheet data and table
+content are byte-identical to the Python snapshot. Known remaining differences:
+
+- **Rust exports more.** Sheet-scoped defined names are missing from the Python
+  snapshot, because openpyxl keeps them on the worksheet rather than in
+  `Workbook.defined_names`.
+- **Rust reports the used range correctly.** Python's `max_row`, `max_column`
+  and `dimensions` are inflated by openpyxl materializing cells as the exporter
+  reads them.
+- **Table order.** Rust sorts tables by name; Python emits them in read order.
+- **Empty-string cells are lost in Rust.** `umya-spreadsheet` collapses a cell
+  holding an empty shared string into a blank cell, so those entries do not
+  reach `data.json` — and in a table column the remaining values shift up.
+- **`pivot_ranges` is always empty in Rust.** `umya-spreadsheet` parses pivot
+  tables but does not expose them outside the crate.
+- **`defined_names` carries fewer fields in Rust** (`comment`, `function`,
+  `vb_procedure`, `xlm` and friends), which `umya-spreadsheet` does not parse.
+
+Unrelated to the implementation split, exported UserForm `.frx` resources are
+not reproducible: Excel's own `VBComponent.Export` writes different bytes on
+every run, so those files show up as noise in Git no matter which CLI ran.
 
 To import VBA changes from an exported snapshot back into a workbook:
 

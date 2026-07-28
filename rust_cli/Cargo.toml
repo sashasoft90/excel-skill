@@ -9,6 +9,8 @@ clap = { version = "4.6.1", features = ["derive"] }
 encoding_rs = "0.8.35"
 regex = "1.12.3"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
+# preserve_order keeps JSON object keys in insertion order so table and column
+# order matches the workbook (and the Python exporter) instead of being sorted.
+serde_json = { version = "1.0.149", features = ["preserve_order"] }
 umya-spreadsheet = "2.3.3"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Com_StructuredStorage", "Win32_UI_WindowsAndMessaging"] }
