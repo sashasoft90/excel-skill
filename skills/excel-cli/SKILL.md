@@ -15,6 +15,26 @@ description: |
 
 # Excel workbooks in Git with `excel-skill-cli`
 
+## First: check this file is current
+
+The tool carries its own copy of this skill, so an installed copy can fall behind the
+binary. Near the top of this file is a line naming the version that wrote it:
+
+```
+<!-- Installed by excel-skill-cli X.Y.Z. ... -->
+```
+
+Compare it with `excel-skill-cli --version`. If they differ, the file may describe
+commands or a snapshot format the installed tool no longer has — refresh it and start a
+new session:
+
+```powershell
+excel-skill-cli skill            # into .\.claude\skills of this project
+excel-skill-cli skill --global   # into %USERPROFILE%\.claude\skills
+```
+
+Re-running replaces the previous copy and removes any earlier-named one.
+
 ## What the tool does
 
 `excel-skill-cli export` turns a workbook into a folder of text files that diff

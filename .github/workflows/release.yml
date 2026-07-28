@@ -37,7 +37,8 @@ jobs:
           New-Item -ItemType Directory -Path dist, $staging | Out-Null
           Copy-Item target\release\excel-skill-cli.exe $staging\
           Copy-Item README.md, LICENSE $staging\
-          Copy-Item -Recurse skills $staging\skills
+          # The agent skill is not shipped as a file: the binary embeds it and writes it
+          # out via `excel-skill-cli skill`, so there is only ever one copy to drift.
 
           Compress-Archive -Path "$staging\*" -DestinationPath "dist\$staging.zip"
           Copy-Item target\release\excel-skill-cli.exe dist\

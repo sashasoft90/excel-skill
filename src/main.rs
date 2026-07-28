@@ -1,6 +1,7 @@
 mod com;
 mod excel;
 mod package;
+mod skill;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -108,6 +109,27 @@ enum Commands {
         /// A folder produced by `export`, containing workbook.json and macros\.
         #[arg(short, long)]
         input: PathBuf,
+    },
+
+    /// Install the AI agent skill that teaches an agent to drive this tool.
+    ///
+    /// The skill is carried inside this binary, so it always matches the installed
+    /// version. Re-running replaces the previous copy, which is what keeps an update
+    /// from leaving a stale skill behind. By default it goes into
+    /// `.\.claude\skills` of the current directory; agents pick it up on their next
+    /// start, not while running.
+    Skill {
+        /// Install for every project, under %USERPROFILE%\.claude\skills.
+        #[arg(long, conflicts_with_all = ["dir", "print"])]
+        global: bool,
+
+        /// Install into this skills directory instead of the default.
+        #[arg(long, conflicts_with = "print")]
+        dir: Option<PathBuf>,
+
+        /// Write the skill to stdout instead of installing it.
+        #[arg(long)]
+        print: bool,
     },
 }
 
@@ -240,6 +262,24 @@ fn run() -> Result<()> {
                 input.display(),
                 workbook.display()
             );
+        }
+        Commands::Skill { global, dir, print } => {
+            if print {
+                skill::print_to_stdout();
+                return Ok(());
+            }
+
+            let skills_dir = match dir {
+                Some(dir) => absolute_path(&dir)?,
+                None => skill::default_directory(global)?,
+            };
+            let installed = skill::install(&skills_dir)?;
+
+            for removed in &installed.removed {
+                println!("Removed the superseded skill at {}", removed.display());
+            }
+            println!("Installed the skill to {}", installed.path.display());
+            println!("Agents pick up skills when they start, so restart yours.");
         }
     }
 

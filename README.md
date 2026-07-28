@@ -119,20 +119,33 @@ excel_snapshot\
 
 ## Using it with an AI coding agent
 
-`skills\excel-cli\` is a skill for AI agents that support them (Claude Code
-and compatible tools). It teaches the agent the commands, how to read a snapshot, and
-the rules that are easy to get wrong — above all that **only `macros\` is imported
-back**, so editing `data.json` to "change a value" does nothing.
+The tool ships a skill for AI agents that support them (Claude Code and compatible
+tools). It teaches the agent the commands, how to read a snapshot, and the rules that
+are easy to get wrong — above all that **only `macros\` is imported back**, so editing
+`data.json` to "change a value" does nothing.
 
-Install it by copying the folder next to your other skills:
+The binary carries the skill and writes it out itself:
 
 ```powershell
-# just this project
-Copy-Item -Recurse .\skills\excel-cli .\.claude\skills\
-
-# or for every project
-Copy-Item -Recurse .\skills\excel-cli $HOME\.claude\skills\
+excel-skill-cli skill            # into .\.claude\skills of this project
+excel-skill-cli skill --global   # into %USERPROFILE%\.claude\skills, for every project
+excel-skill-cli skill --print    # to stdout, to inspect or pipe somewhere else
 ```
+
+Agents discover skills when they start, so restart yours afterwards.
+
+**Prefer `--global` unless your team wants the skill pinned in a repository.** A
+project-local copy is versioned by that project's Git, which means every project you
+install it into needs refreshing after a tool update — a global copy is one command.
+
+Because the skill lives inside the binary, the copy it writes always matches the
+installed version. Re-running `skill` replaces the previous copy and removes one left
+under an earlier name. Each installed file carries the version that wrote it, so a
+stale copy is visible rather than silent, and the skill tells the agent to refresh
+when it no longer matches `--version`.
+
+The source of that file is [`skills/excel-cli/SKILL.md`](skills/excel-cli/SKILL.md);
+it is embedded at build time.
 
 ## Development
 

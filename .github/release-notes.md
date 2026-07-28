@@ -9,8 +9,15 @@ irm https://github.com/sashasoft90/excel-skill/releases/latest/download/install.
 
 The same command installs and updates, per-user, without administrator rights.
 
-Or download `excel-skill-cli.exe` below and put it on your PATH. The `.zip`
-additionally contains `skills\excel-cli`, the skill that teaches an AI coding
-agent to drive this tool.
+Or download `excel-skill-cli.exe` below and put it on your PATH.
+
+### AI agent skill
+
+The binary carries the skill that teaches an AI coding agent to drive this tool, so it
+always matches the installed version:
+
+```powershell
+excel-skill-cli skill --global
+```
 
 Checksums for every asset are in `SHA256SUMS`.

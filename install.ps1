@@ -100,9 +100,24 @@ try {
 
     Expand-Archive -Path $zip -DestinationPath (Join-Path $staging 'unpacked') -Force
 
+    # Fetch this script from the release as well, so the install directory ends up with
+    # a local updater. Run via `irm | iex` there is no file on disk to copy: the script
+    # exists only as a string in memory, which is why earlier versions left none behind.
+    $updater = Join-Path $staging 'install.ps1'
+    Invoke-WebRequest "$base/install.ps1" -OutFile $updater -UseBasicParsing
+
+    $expectedUpdater = (Get-Content $sumsPath |
+        Where-Object { $_ -match 'install\.ps1\s*$' } |
+        ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
+
+    if ($expectedUpdater -and (Get-Sha256Hex $updater) -ne $expectedUpdater.ToLower()) {
+        throw 'Checksum mismatch for install.ps1.'
+    }
+
     if (-not (Test-Path $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir | Out-Null
     }
+    Copy-Item $updater $InstallDir -Force
 
     try {
         Copy-Item (Join-Path $staging 'unpacked\*') $InstallDir -Recurse -Force
@@ -118,16 +133,11 @@ try {
         Write-Host "Added $InstallDir to your PATH. Open a new terminal for it to take effect." -ForegroundColor Yellow
     }
 
+    # The binary carries the skill, so let it write the copy: that way the skill always
+    # matches the version just installed, and this script needs no knowledge of its
+    # name or layout.
     if ($InstallSkill) {
-        $skillSource = Join-Path $InstallDir 'skills\excel-cli'
-        $skillTarget = Join-Path (Get-Location) '.claude\skills'
-        if (Test-Path $skillSource) {
-            New-Item -ItemType Directory -Path $skillTarget -Force | Out-Null
-            Copy-Item $skillSource $skillTarget -Recurse -Force
-            Write-Host "Installed the agent skill into $skillTarget." -ForegroundColor Green
-        } else {
-            Write-Warning "The release did not contain skills\excel-cli."
-        }
+        & $exe skill
     }
 
     $version = (& $exe --version) -replace '^\S+\s+', ''
@@ -137,6 +147,15 @@ try {
         Write-Host "Installed excel-skill-cli $version to $InstallDir." -ForegroundColor Green
     }
 
+    Write-Host ''
+    Write-Host 'To update later, re-run the same one-liner or the local copy:'
+    Write-Host "  & '$(Join-Path $InstallDir 'install.ps1')'"
+    if (-not $InstallSkill) {
+        Write-Host ''
+        Write-Host 'To give an AI coding agent the skill for this tool:'
+        Write-Host '  excel-skill-cli skill            (this project)'
+        Write-Host '  excel-skill-cli skill --global   (every project)'
+    }
     Write-Host ''
     Write-Host 'Requires Microsoft Excel. For anything touching VBA, enable'
     Write-Host '"Trust access to the VBA project object model" in Excel''s Trust Center.'

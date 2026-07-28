@@ -13,11 +13,21 @@ the golden test. Git history before that point contains `main.py` and `rust_cli/
 
 The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
 
-`skills/excel-cli/` is a shipped artifact, not documentation about this
+`skills/excel-cli/SKILL.md` is a shipped artifact, not documentation about this
 repository: it is the skill *users* install so their agent can drive the CLI against
 their own workbooks. Any change to the CLI surface or the snapshot format has to be
 reflected there too — especially the one-way rule that only `macros\` imports back,
 which is the mistake it exists to prevent.
+
+It is **embedded into the binary** with `include_str!` (`src/skill.rs`) and written out
+by `excel-skill-cli skill`, so the installed tool and its skill cannot drift. Do not
+ship it as a loose file in the release archive as well — one copy, one source of truth.
+`skill` also deletes copies left under `SUPERSEDED_NAMES`, but only after confirming
+their front matter identifies them as ours; extend that list rather than renaming
+silently. Installed files get a version stamp so a stale copy is visible; there is
+deliberately **no registry of install locations**, because rewriting skills inside
+project repositories the user is not working in would produce commits they never asked
+for.
 
 ## Commands
 
