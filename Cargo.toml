@@ -1,6 +1,6 @@
 [package]
 name = "excel-skill-cli"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Put Excel workbooks under version control: export them to diff-friendly files and import VBA back."
 readme = "README.md"

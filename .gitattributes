@@ -1,0 +1,16 @@
+# Line endings must survive a checkout unchanged, on every machine.
+#
+# Three things here depend on it, and each broke or would have broken without it:
+#   - skills/excel-cli/SKILL.md is embedded verbatim into the binary, and code that
+#     locates its front matter has to see what the author wrote;
+#   - tests/expected is compared byte for byte against a fresh export, and the
+#     exporter always writes LF;
+#   - .ps1 files must stay ASCII/LF so Windows PowerShell parses them.
+#
+# GitHub's Windows runners enable core.autocrlf, so without this the CI checkout
+# differs from the working tree it was developed in.
+* text=auto eol=lf
+
+# Workbooks are binary; never let them near line-ending conversion.
+*.xlsm binary
+*.xlsx binary

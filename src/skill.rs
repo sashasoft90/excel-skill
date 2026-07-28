@@ -76,11 +76,35 @@ fn stamped_markdown() -> String {
         env!("CARGO_PKG_VERSION")
     );
 
-    // Insert after the front matter's closing delimiter so the metadata stays intact.
-    match SKILL_MARKDOWN.split_once("\n---\n") {
-        Some((front_matter, body)) => format!("{front_matter}\n---\n{stamp}{body}"),
+    match split_after_front_matter(SKILL_MARKDOWN) {
+        Some((front_matter, body)) => format!("{front_matter}{stamp}{body}"),
         None => format!("{SKILL_MARKDOWN}{stamp}"),
     }
+}
+
+/// Splits the skill just after the closing `---` of its front matter.
+///
+/// Matching on `"\n---\n"` looks equivalent and is not: a checkout with
+/// `core.autocrlf` enabled — the default on GitHub's Windows runners — yields CRLF,
+/// the match fails silently, and the stamp lands at the *end* of the file where
+/// nothing looks for it. Splitting on lines makes line endings irrelevant.
+fn split_after_front_matter(markdown: &str) -> Option<(&str, &str)> {
+    let mut offset = 0;
+    let mut seen_opening = false;
+
+    for line in markdown.split_inclusive('\n') {
+        offset += line.len();
+
+        if line.trim_end() != "---" {
+            continue;
+        }
+        if seen_opening {
+            return Some(markdown.split_at(offset));
+        }
+        seen_opening = true;
+    }
+
+    None
 }
 
 /// Removes skill folders this tool published under earlier names.
@@ -133,24 +157,48 @@ mod tests {
         assert_eq!(declared, Some(SKILL_NAME));
     }
 
-    /// The stamp must land after the front matter, or the metadata block breaks.
+    /// The stamp must land right after the front matter. Asserted without depending on
+    /// line endings, because a CRLF checkout is exactly how this broke once.
     #[test]
     fn install_stamps_the_version_below_the_front_matter() {
         let stamped = super::stamped_markdown();
-        let (front_matter, body) = stamped.split_once("\n---\n").unwrap();
+        let (front_matter, body) = super::split_after_front_matter(&stamped)
+            .expect("the stamped skill still has front matter");
 
         assert!(front_matter.contains("name:"));
         assert!(!front_matter.contains("Installed by"));
+        assert!(
+            body.trim_start().starts_with("<!--"),
+            "stamp is not first in the body"
+        );
         assert!(body.contains(&format!(
             "Installed by excel-skill-cli {}",
             env!("CARGO_PKG_VERSION")
         )));
-        assert!(body.trim_start().starts_with("<!--"));
+    }
+
+    /// Guards the CRLF trap directly: the same input with Windows line endings must
+    /// produce the same placement.
+    #[test]
+    fn front_matter_is_found_with_either_line_ending() {
+        let lf = "---\nname: x\n---\nbody\n";
+        let crlf = lf.replace('\n', "\r\n");
+
+        let (front_matter, body) = super::split_after_front_matter(lf).unwrap();
+        assert_eq!(front_matter, "---\nname: x\n---\n");
+        assert_eq!(body, "body\n");
+
+        let (front_matter, body) = super::split_after_front_matter(&crlf).unwrap();
+        assert_eq!(front_matter, "---\r\nname: x\r\n---\r\n");
+        assert_eq!(body, "body\r\n");
+
+        assert!(super::split_after_front_matter("no front matter here\n").is_none());
     }
 
     #[test]
     fn embedded_skill_looks_like_a_skill() {
-        assert!(SKILL_MARKDOWN.starts_with("---\n"), "missing front matter");
+        let first_line = SKILL_MARKDOWN.lines().next().map(str::trim_end);
+        assert_eq!(first_line, Some("---"), "missing front matter");
         assert!(
             SKILL_MARKDOWN.contains("description:"),
             "missing description"
