@@ -129,15 +129,20 @@ new divergence.
 
 **`.frx` exports are not reproducible.** Excel's `VBComponent.Export` writes
 different bytes for UserForm resources on every run; two consecutive runs of the
-*same* CLI differ. Exclude them when comparing snapshots.
+*same* CLI differ. Exclude them when comparing snapshots. The cause is an export
+timestamp plus unzeroed string padding — investigated in full in `docs/TODO.md`,
+including what has already been ruled out. Read that before touching `.frx`.
 
 **Importing VBA reorders `VBComponents`.** Non-document components are removed
 and re-imported, so they land at the end and `workbook.json`'s
 `vba_components` order churns after every `import-vba`. Nothing is lost.
 
-**This machine's Excel is German-localized.** COM calls taking a formula string
-(`Names.Add`, `Range.Formula`) expect localized separators, so `=0.19` is
-rejected while `=19` works.
+**A localized Excel rejects English formula strings.** COM calls that take a
+formula (`Names.Add`, `Range.Formula`) expect the argument separators and decimal
+mark of the Office UI language — on a German install `=0.19` is refused while
+`=19` is accepted. Excel's COM error messages come back localized too, so don't
+match on their text. Keep test fixtures free of decimal separators, or build
+formulas via `FormulaR1C1`.
 
 ## Conventions
 

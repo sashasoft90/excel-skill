@@ -72,11 +72,11 @@ Current migration status:
 Both `export` and `import-vba` are implemented natively in Rust, including the
 Excel automation for VBA and Power Query — nothing calls back into Python.
 
-The two implementations produce **byte-identical snapshots**, verified on a real
-workbook (39 VBA components, 19 tables, 166 defined names, 12 Power Query
-queries) and on a fixture covering dates, durations, booleans, empty strings,
-calculated columns and every kind of defined name. Repeated runs are also
-byte-identical to each other.
+The two implementations produce **byte-identical snapshots**, verified on a large
+production workbook — dozens of VBA components, tables, Power Query queries and
+well over a hundred defined names — and on a fixture covering dates, durations,
+booleans, empty strings, calculated columns and every kind of defined name.
+Repeated runs are also byte-identical to each other.
 
 The one exception is UserForm `.frx` resources, and it is not an implementation
 difference: Excel's own `VBComponent.Export` writes different bytes on every
