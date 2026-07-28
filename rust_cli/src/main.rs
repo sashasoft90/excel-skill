@@ -1,5 +1,6 @@
 mod com;
 mod excel;
+mod package;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -13,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use umya_spreadsheet::helper::date::excel_to_date_time_object;
 use umya_spreadsheet::reader::xlsx;
-use umya_spreadsheet::structs::{Cell, CellRawValue, DefinedName, Spreadsheet, Table, Worksheet};
+use umya_spreadsheet::structs::{Cell, CellRawValue, Table, Worksheet};
 use umya_spreadsheet::structs::EnumTrait;
 
 /// Characters Windows forbids in file names, plus control characters.
@@ -26,18 +27,31 @@ static SHEET_RANGE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid defined name regex")
 });
-/// A cell reference qualified by a sheet name, or a bare one standing alone.
+/// Anything openpyxl's tokenizer would call a RANGE operand: a sheet-qualified
+/// reference, a bare reference standing alone, a structured table reference such as
+/// `TabArea[Area]`, or a sheet-qualified `#REF!` left by a deleted range.
 static RANGE_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!'?\$?[A-Z]+\$?\d+|^\$?[A-Z]{1,3}\$?\d+(:\$?[A-Z]{1,3}\$?\d+)?$")
-        .expect("valid range detection regex")
+    Regex::new(
+        r"!'?\$?[A-Z]+\$?\d+|^\$?[A-Z]{1,3}\$?\d+(:\$?[A-Z]{1,3}\$?\d+)?$|^[A-Za-z_][A-Za-z0-9._]*\[|!#REF!",
+    )
+    .expect("valid range detection regex")
 });
 static FUNCTION_CALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9._]*\(").expect("valid function call regex"));
-/// A quoted sheet name that Excel would have written without quotes: letters,
-/// digits, underscore and period only, not starting with a digit.
-static QUOTED_SHEET_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"'(?P<name>[\p{L}_][\p{L}\p{N}_.]*)'!").expect("valid quoted sheet name regex")
-});
+/// A reference into another workbook, written as a bracketed index.
+static EXTERNAL_REFERENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[\d+\]").expect("valid external reference regex"));
+
+/// Names Excel reserves, stored with an `_xlnm.` prefix.
+const RESERVED_NAMES: [&str; 7] = [
+    "Print_Area",
+    "Print_Titles",
+    "Criteria",
+    "_FilterDatabase",
+    "Extract",
+    "Consolidate_Area",
+    "Sheet_Title",
+];
 /// An elapsed-time group such as `[h]` or `[ss]`, which marks a number format as
 /// a duration rather than a point in time. Mirrors openpyxl's `TIMEDELTA_RE`.
 static ELAPSED_TIME_GROUP: LazyLock<Regex> =
@@ -138,7 +152,23 @@ struct DefinedNameEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     destinations: Option<Vec<DefinedNameDestination>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    comment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vb_procedure: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    xlm: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workbook_parameter: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_external: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_reserved: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     defined_name_type: Option<String>,
 }
@@ -200,6 +230,9 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         xlsx::read(workbook_path).with_context(|| format!("Failed to read {}", workbook_path.display()))?;
     workbook.read_sheet_collection();
 
+    // Read the package itself for what umya cannot report; see the `package` module.
+    let parts = package::read(workbook_path)?;
+
     let sheet_names: Vec<String> = workbook
         .get_sheet_collection()
         .iter()
@@ -209,7 +242,7 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
 
     write_json(
         &output_dir.join("defined_names").join("data.json"),
-        &export_defined_names(&workbook),
+        &export_defined_names(&sheet_names, &parts),
     )?;
 
     let mut manifest = WorkbookManifest {
@@ -232,9 +265,15 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         let sheet_dir = output_dir.join(&relative_path);
         fs::create_dir_all(&sheet_dir)?;
 
-        let tables = export_sheet_tables(sheet, &sheet_dir)?;
-        let free_cells = export_sheet_free_cells(sheet, &tables.areas);
-        let sheet_manifest = build_sheet_manifest(sheet, relative_path.clone(), tables.manifest);
+        let empty_strings = EmptyStringCells::for_sheet(&parts, sheet.get_name());
+        let tables = export_sheet_tables(sheet, &sheet_dir, &empty_strings)?;
+        let free_cells = export_sheet_free_cells(sheet, &tables.areas, &empty_strings);
+        let sheet_manifest = build_sheet_manifest(
+            sheet,
+            relative_path.clone(),
+            tables.manifest,
+            parts.pivot_ranges_for(sheet.get_name()),
+        );
 
         write_json(&sheet_dir.join("tables.json"), &tables.payload)?;
         write_json(&sheet_dir.join("data.json"), &free_cells)?;
@@ -272,21 +311,13 @@ fn recreate_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn export_defined_names(workbook: &Spreadsheet) -> Vec<DefinedNameEntry> {
-    // umya files a defined name under the worksheet it is scoped to, or failing
-    // that under the sheet its address points at, and keeps only the fully
-    // sheet-independent ones on the workbook. All three places have to be walked
-    // or most names silently vanish from the snapshot.
-    let mut entries: Vec<DefinedNameEntry> = workbook
-        .get_defined_names()
+/// Defined names come straight from `xl/workbook.xml` rather than from umya, which
+/// drops most of their attributes and rewrites the formula.
+fn export_defined_names(sheet_names: &[String], parts: &package::WorkbookParts) -> Vec<DefinedNameEntry> {
+    let mut entries: Vec<DefinedNameEntry> = parts
+        .defined_names
         .iter()
-        .chain(
-            workbook
-                .get_sheet_collection()
-                .iter()
-                .flat_map(|sheet| sheet.get_defined_names()),
-        )
-        .map(|defined_name| serialize_defined_name(workbook, defined_name))
+        .map(|defined_name| serialize_defined_name(sheet_names, defined_name))
         .collect();
 
     entries.sort_by(|left, right| {
@@ -304,36 +335,98 @@ fn export_defined_names(workbook: &Spreadsheet) -> Vec<DefinedNameEntry> {
     entries
 }
 
-fn serialize_defined_name(workbook: &Spreadsheet, defined_name: &DefinedName) -> DefinedNameEntry {
-    let scope = if defined_name.has_local_sheet_id() {
-        workbook
-            .get_sheet_collection()
-            .get(*defined_name.get_local_sheet_id() as usize)
-            .map(|sheet| sheet.get_name().to_string())
-            .unwrap_or_else(|| format!("sheet#{}", defined_name.get_local_sheet_id()))
-    } else {
-        "workbook".to_string()
+fn serialize_defined_name(
+    sheet_names: &[String],
+    defined_name: &package::RawDefinedName,
+) -> DefinedNameEntry {
+    let scope = match defined_name.local_sheet_id {
+        None => "workbook".to_string(),
+        Some(index) => sheet_names
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| format!("sheet#{index}")),
     };
-    let formula = unquote_sheet_names(&defined_name.get_address());
+    let formula = defined_name.formula.clone();
     let destinations = resolve_defined_name_destinations(&formula);
     let defined_name_type = resolve_defined_name_type(&formula, &destinations);
 
     DefinedNameEntry {
-        name: defined_name.get_name().to_string(),
+        name: defined_name.name.clone(),
         scope,
-        formula,
-        defined_name_type,
         destinations: if destinations.is_empty() {
             None
         } else {
             Some(destinations)
         },
-        hidden: if *defined_name.get_hidden() {
-            Some(true)
-        } else {
-            None
-        },
+        comment: defined_name.comment.clone(),
+        description: defined_name.description.clone(),
+        hidden: flag_or_none(defined_name.hidden),
+        function: flag_or_none(defined_name.function),
+        vb_procedure: flag_or_none(defined_name.vb_procedure),
+        xlm: flag_or_none(defined_name.xlm),
+        workbook_parameter: flag_or_none(defined_name.workbook_parameter),
+        is_external: flag_or_none(EXTERNAL_REFERENCE.is_match(&formula)),
+        is_reserved: resolve_reserved_name(&defined_name.name),
+        defined_name_type,
+        formula,
     }
+}
+
+/// The exporter omits false flags, matching how the Python side skips values in
+/// `(None, False, "")`.
+fn flag_or_none(value: bool) -> Option<bool> {
+    value.then_some(true)
+}
+
+/// openpyxl reports the bare reserved name behind an `_xlnm.` prefix.
+fn resolve_reserved_name(name: &str) -> Option<String> {
+    let reserved = name.strip_prefix("_xlnm.")?;
+    RESERVED_NAMES
+        .contains(&reserved)
+        .then(|| reserved.to_string())
+}
+
+/// The cells on one worksheet that hold an empty string.
+///
+/// umya reports those as blank, so their coordinates are read from the package and
+/// re-applied here. Without it the value is lost outright, and inside a table column
+/// every later value shifts up a row.
+#[derive(Clone, Copy, Default)]
+struct EmptyStringCells<'a> {
+    coordinates: Option<&'a HashSet<String>>,
+}
+
+impl<'a> EmptyStringCells<'a> {
+    fn for_sheet(parts: &'a package::WorkbookParts, sheet_name: &str) -> Self {
+        Self {
+            coordinates: parts.empty_string_cells.get(sheet_name),
+        }
+    }
+
+    fn contains(&self, coordinate: &str) -> bool {
+        self.coordinates
+            .is_some_and(|coordinates| coordinates.contains(coordinate))
+    }
+}
+
+/// What a cell contributes to the snapshot, or `None` when it is genuinely blank.
+fn resolve_cell_value(
+    sheet: &Worksheet,
+    column: u32,
+    row: u32,
+    empty_strings: &EmptyStringCells,
+) -> Option<Value> {
+    let populated = sheet
+        .get_cell((column, row))
+        .filter(|cell| !cell_value_is_empty(cell));
+
+    if let Some(cell) = populated {
+        return Some(normalize_cell_value(cell));
+    }
+
+    empty_strings
+        .contains(&coordinate_from_numbers(column, row))
+        .then(|| Value::String(String::new()))
 }
 
 /// What one worksheet's tables contribute to the snapshot.
@@ -346,7 +439,11 @@ struct SheetTables {
     manifest: Vec<SheetTableManifest>,
 }
 
-fn export_sheet_tables(sheet: &Worksheet, sheet_dir: &Path) -> Result<SheetTables> {
+fn export_sheet_tables(
+    sheet: &Worksheet,
+    sheet_dir: &Path,
+    empty_strings: &EmptyStringCells,
+) -> Result<SheetTables> {
     // Sorting by name keeps the snapshot stable: adding one table then adds a
     // single entry instead of shifting everything that followed it in read order.
     let mut tables: Vec<&Table> = sheet.get_tables().iter().collect();
@@ -367,7 +464,8 @@ fn export_sheet_tables(sheet: &Worksheet, sheet_dir: &Path) -> Result<SheetTable
         let table_folder_name = table_directories
             .get(&table_name)
             .context("Missing unique table directory")?;
-        let table_value = serialize_table(sheet, sheet_dir, table, table_folder_name, rect)?;
+        let table_value =
+            serialize_table(sheet, sheet_dir, table, table_folder_name, rect, empty_strings)?;
 
         payload.insert(table_name.clone(), table_value);
         manifest_tables.push(SheetTableManifest {
@@ -385,6 +483,7 @@ fn serialize_table(
     table: &Table,
     table_folder_name: &str,
     rect: Rect,
+    empty_strings: &EmptyStringCells,
 ) -> Result<Value> {
     let mut entry = Map::new();
     entry.insert("cell".to_string(), Value::String(rect_to_reference(rect)));
@@ -408,12 +507,13 @@ fn serialize_table(
             write_text(&sheet_dir.join(&relative_formula_path), formula_text.trim())?;
             columns.insert(column_name.clone(), Value::String(relative_formula_path));
 
-            let column_overrides = collect_manual_overrides(sheet, rect, offset as u32);
+            let column_overrides =
+                collect_manual_overrides(sheet, rect, offset as u32, empty_strings);
             if !column_overrides.is_empty() {
                 overrides.insert(column_name.clone(), serde_json::to_value(column_overrides)?);
             }
         } else {
-            let values = collect_table_column_values(sheet, rect, offset as u32);
+            let values = collect_table_column_values(sheet, rect, offset as u32, empty_strings);
             columns.insert(column_name.clone(), Value::Array(values));
         }
     }
@@ -426,31 +526,53 @@ fn serialize_table(
     Ok(Value::Object(entry))
 }
 
-fn collect_table_column_values(sheet: &Worksheet, rect: Rect, offset: u32) -> Vec<Value> {
+/// A table column's values, positionally, with the blank tail removed.
+///
+/// A blank inside the data stays as null so every value keeps the row it belongs
+/// to. Tables are routinely sized far beyond their content, so the trailing run of
+/// blanks is dropped rather than padding the snapshot with hundreds of nulls.
+fn collect_table_column_values(
+    sheet: &Worksheet,
+    rect: Rect,
+    offset: u32,
+    empty_strings: &EmptyStringCells,
+) -> Vec<Value> {
     let mut values = Vec::new();
     let column = rect.min_col + offset;
 
     for row in (rect.min_row + 1)..=rect.max_row {
-        if let Some(cell) = sheet.get_cell((column, row)).filter(|cell| !cell_value_is_empty(cell)) {
-            values.push(normalize_cell_value(cell));
-        }
+        values.push(resolve_cell_value(sheet, column, row, empty_strings).unwrap_or(Value::Null));
+    }
+
+    while values.last().is_some_and(Value::is_null) {
+        values.pop();
     }
 
     values
 }
 
-fn collect_manual_overrides(sheet: &Worksheet, rect: Rect, offset: u32) -> Vec<FreeCell> {
+fn collect_manual_overrides(
+    sheet: &Worksheet,
+    rect: Rect,
+    offset: u32,
+    empty_strings: &EmptyStringCells,
+) -> Vec<FreeCell> {
     let mut overrides = Vec::new();
     let column = rect.min_col + offset;
 
     for row in (rect.min_row + 1)..=rect.max_row {
-        let manual = sheet
+        // A formula is the column's own calculated one, not a manual override.
+        if sheet
             .get_cell((column, row))
-            .filter(|cell| !cell_value_is_empty(cell) && !cell.is_formula());
-        if let Some(cell) = manual {
+            .is_some_and(|cell| cell.is_formula())
+        {
+            continue;
+        }
+
+        if let Some(value) = resolve_cell_value(sheet, column, row, empty_strings) {
             overrides.push(FreeCell {
-                cell: cell.get_coordinate().get_coordinate(),
-                value: normalize_cell_value(cell),
+                cell: coordinate_from_numbers(column, row),
+                value,
             });
         }
     }
@@ -458,7 +580,11 @@ fn collect_manual_overrides(sheet: &Worksheet, rect: Rect, offset: u32) -> Vec<F
     overrides
 }
 
-fn export_sheet_free_cells(sheet: &Worksheet, excluded_ranges: &[Rect]) -> Vec<FreeCell> {
+fn export_sheet_free_cells(
+    sheet: &Worksheet,
+    excluded_ranges: &[Rect],
+    empty_strings: &EmptyStringCells,
+) -> Vec<FreeCell> {
     let mut exported = Vec::new();
 
     for cell in sheet.get_cell_collection_sorted() {
@@ -467,19 +593,29 @@ fn export_sheet_free_cells(sheet: &Worksheet, excluded_ranges: &[Rect]) -> Vec<F
         if excluded_ranges.iter().any(|rect| rect.contains(row, column)) {
             continue;
         }
-        if cell_value_is_empty(cell) {
-            continue;
-        }
-        exported.push(FreeCell {
-            cell: cell.get_coordinate().get_coordinate(),
-            value: normalize_cell_value(cell),
-        });
+
+        let coordinate = cell.get_coordinate().get_coordinate();
+        let value = if cell_value_is_empty(cell) {
+            if !empty_strings.contains(&coordinate) {
+                continue;
+            }
+            Value::String(String::new())
+        } else {
+            normalize_cell_value(cell)
+        };
+
+        exported.push(FreeCell { cell: coordinate, value });
     }
 
     exported
 }
 
-fn build_sheet_manifest(sheet: &Worksheet, relative_path: String, tables: Vec<SheetTableManifest>) -> SheetManifest {
+fn build_sheet_manifest(
+    sheet: &Worksheet,
+    relative_path: String,
+    tables: Vec<SheetTableManifest>,
+    pivot_ranges: Vec<String>,
+) -> SheetManifest {
     let bounds = sheet_bounds(sheet);
 
     SheetManifest {
@@ -495,7 +631,7 @@ fn build_sheet_manifest(sheet: &Worksheet, relative_path: String, tables: Vec<Sh
         max_column: bounds.max_col,
         has_structured_ranges: !tables.is_empty(),
         tables,
-        pivot_ranges: Vec::new(),
+        pivot_ranges,
     }
 }
 
@@ -706,16 +842,6 @@ fn resolve_defined_name_type(
     };
 
     Some(kind.to_string())
-}
-
-/// Drops quotes around sheet names that do not need them.
-///
-/// umya always quotes a sheet name when it rebuilds an address, while Excel — and
-/// therefore the raw formula text openpyxl reports — only quotes names containing
-/// spaces or punctuation. Without this the two exporters disagree on every single
-/// defined name.
-fn unquote_sheet_names(formula: &str) -> String {
-    QUOTED_SHEET_NAME.replace_all(formula, "$name!").into_owned()
 }
 
 fn starts_with_number(formula: &str) -> bool {

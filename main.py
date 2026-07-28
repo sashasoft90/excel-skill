@@ -172,27 +172,31 @@ def recreate_directory(path: Path) -> None:
 
 
 def export_defined_names(workbook: Workbook) -> list[dict[str, Any]]:
-    exported = []
-    items = sorted(
-        workbook.defined_names.values(),
-        key=lambda defined_name: (
-            str(getattr(defined_name, "name", "")).lower(),
-            resolve_defined_name_scope_name(workbook, defined_name).lower(),
-            str(getattr(defined_name, "attr_text", "")).lower(),
-        ),
+    scoped_names = [("workbook", defined_name) for defined_name in workbook.defined_names.values()]
+
+    # openpyxl keeps a sheet-scoped name on the worksheet itself rather than in
+    # workbook.defined_names, so reading only the workbook loses all of them.
+    for sheet in workbook.worksheets:
+        scoped_names.extend(
+            (sheet.title, defined_name) for defined_name in sheet.defined_names.values()
+        )
+
+    scoped_names.sort(
+        key=lambda item: (
+            str(getattr(item[1], "name", "")).lower(),
+            item[0].lower(),
+            str(getattr(item[1], "attr_text", "")).lower(),
+        )
     )
 
-    for defined_name in items:
-        exported.append(serialize_defined_name(workbook, defined_name))
-
-    return exported
+    return [serialize_defined_name(scope, defined_name) for scope, defined_name in scoped_names]
 
 
-def serialize_defined_name(workbook: Workbook, defined_name: Any) -> dict[str, Any]:
+def serialize_defined_name(scope: str, defined_name: Any) -> dict[str, Any]:
     defined_name_type = resolve_defined_name_type(defined_name)
     entry = {
         "name": defined_name.name,
-        "scope": resolve_defined_name_scope_name(workbook, defined_name),
+        "scope": scope,
     }
 
     if defined_name.attr_text is not None:
@@ -265,13 +269,6 @@ def resolve_defined_name_destinations(
     return destinations
 
 
-def resolve_defined_name_scope_name(workbook: Workbook, defined_name: Any) -> str:
-    local_sheet_id = getattr(defined_name, "localSheetId", None)
-    if local_sheet_id is None:
-        return "workbook"
-    return workbook.worksheets[local_sheet_id].title
-
-
 def export_worksheets(
     workbook: Workbook,
     output_dir: Path,
@@ -283,12 +280,16 @@ def export_worksheets(
         sheet_dir = output_dir / "worksheets" / sheet_directories[sheet_name]
         sheet_dir.mkdir(parents=True, exist_ok=True)
 
+        # Must happen before anything reads cells; see capture_used_range().
+        used_range = capture_used_range(sheet)
+
         tables_payload, table_refs = export_sheet_tables(sheet=sheet, sheet_dir=sheet_dir)
         free_cells = export_sheet_free_cells(sheet=sheet, excluded_ranges=table_refs)
         sheet_manifest = build_sheet_manifest(
             sheet=sheet,
             relative_path=f"worksheets/{sheet_directories[sheet_name]}",
             table_refs=table_refs,
+            used_range=used_range,
         )
 
         write_json(sheet_dir / "sheet.json", sheet_manifest)
@@ -308,9 +309,12 @@ def export_worksheets(
 def export_sheet_tables(sheet: Any, sheet_dir: Path) -> tuple[dict[str, Any], list[Rect]]:
     exported: dict[str, Any] = {}
     table_refs: list[Rect] = []
-    table_names = build_unique_names(list(sheet.tables.keys()))
+    # Sorting by name keeps the snapshot stable: adding one table then adds a single
+    # entry instead of shifting everything that followed it in read order.
+    sorted_table_names = sorted(sheet.tables.keys(), key=str.lower)
+    table_names = build_unique_names(sorted_table_names)
 
-    for table_name in sheet.tables.keys():
+    for table_name in sorted_table_names:
         table = sheet.tables[table_name]
         bounds = CellRange(table.ref)
         table_rect = Rect(
@@ -352,29 +356,41 @@ def export_sheet_tables(sheet: Any, sheet_dir: Path) -> tuple[dict[str, Any], li
                 if overrides:
                     table_entry.setdefault("overrides", {})[column.name] = overrides
             else:
-                values = []
-                for cell in column_cells:
-                    if cell.value is not None:
-                        values.append(normalize_value(cell.value))
-                table_entry["columns"][column.name] = values
+                table_entry["columns"][column.name] = collect_column_values(column_cells)
 
         exported[table_name] = table_entry
 
     return exported, table_refs
 
 
-def export_sheet_free_cells(sheet: Any, excluded_ranges: list[Rect]) -> list[dict[str, Any]]:
-    if sheet.max_row == 1 and sheet.max_column == 1 and sheet["A1"].value is None:
-        return []
+def capture_used_range(sheet: Any) -> dict[str, Any]:
+    """Snapshot the worksheet's used range before anything reads a cell.
 
+    openpyxl creates cells on access, so ``sheet["A1"]`` and ``sheet.iter_rows(...)``
+    permanently enlarge ``max_row``, ``max_column`` and ``calculate_dimension()``.
+    Read after exporting tables and cells, they describe the range this exporter
+    produced rather than the one in the workbook.
+    """
+    return {
+        "dimensions": sheet.calculate_dimension(),
+        "max_row": sheet.max_row,
+        "max_column": sheet.max_column,
+    }
+
+
+def export_sheet_free_cells(sheet: Any, excluded_ranges: list[Rect]) -> list[dict[str, Any]]:
     exported: list[dict[str, Any]] = []
-    for row in sheet.iter_rows():
-        for cell in row:
-            if cell.value is None:
-                continue
-            if any(rect.contains(cell.row, cell.column) for rect in excluded_ranges):
-                continue
-            exported.append({"cell": cell.coordinate, "value": normalize_value(cell.value)})
+
+    # Walk the cells that exist rather than iter_rows(), which would create every
+    # cell in the used range on the way past. openpyxl offers no public
+    # non-mutating iteration for a normal (non read-only) worksheet.
+    for row, column in sorted(sheet._cells):
+        cell = sheet._cells[(row, column)]
+        if cell.value is None:
+            continue
+        if any(rect.contains(row, column) for rect in excluded_ranges):
+            continue
+        exported.append({"cell": cell.coordinate, "value": normalize_value(cell.value)})
 
     return exported
 
@@ -383,6 +399,7 @@ def build_sheet_manifest(
     sheet: Any,
     relative_path: str,
     table_refs: list[Rect],
+    used_range: dict[str, Any],
 ) -> dict[str, Any]:
     pivot_ranges = []
     for pivot in getattr(sheet, "_pivots", []):
@@ -390,18 +407,18 @@ def build_sheet_manifest(
         if location:
             pivot_ranges.append(location)
 
-    tables = []
-    for table_name in sheet.tables.keys():
-        table = sheet.tables[table_name]
-        tables.append({"name": table_name, "ref": table.ref})
+    tables = [
+        {"name": table_name, "ref": sheet.tables[table_name].ref}
+        for table_name in sorted(sheet.tables.keys(), key=str.lower)
+    ]
 
     return {
         "name": sheet.title,
         "path": relative_path,
         "state": sheet.sheet_state,
-        "dimensions": sheet.calculate_dimension(),
-        "max_row": sheet.max_row,
-        "max_column": sheet.max_column,
+        "dimensions": used_range["dimensions"],
+        "max_row": used_range["max_row"],
+        "max_column": used_range["max_column"],
         "has_structured_ranges": bool(table_refs),
         "tables": tables,
         "pivot_ranges": pivot_ranges,
@@ -718,6 +735,21 @@ def iter_table_column_cells(sheet: Any, table_ref: CellRange, offset: int) -> It
         )
         for cell in row
     )
+
+
+def collect_column_values(cells: Iterable[Any]) -> list[Any]:
+    """Return a table column's values positionally, with the blank tail removed.
+
+    A blank inside the data stays as null so every value keeps the row it belongs
+    to. Tables are routinely sized far beyond their content, so the trailing run
+    of blanks is dropped rather than padding the snapshot with hundreds of nulls.
+    """
+    values = [None if cell.value is None else normalize_value(cell.value) for cell in cells]
+
+    while values and values[-1] is None:
+        values.pop()
+
+    return values
 
 
 def collect_manual_overrides(cells: Iterable[Any]) -> list[dict[str, Any]]:

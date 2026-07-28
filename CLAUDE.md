@@ -10,9 +10,10 @@ Two parallel implementations exist:
 - `main.py` — the reference Python implementation (single module, packaged as console script `excel-vba-export`).
 - `rust_cli/` — a Rust port of both `export` and `import-vba`, including native COM automation. It does **not** shell out to Python.
 
-The two produce byte-identical snapshots on a real workbook except for the
-differences listed under "Current migration status" in `README.md` — read that
-before assuming a diff between them is a bug you just introduced.
+The two produce byte-identical snapshots, so diffing their output on the same
+workbook is the regression test for any change to either one. The only expected
+difference is UserForm `.frx` resources, which Excel itself writes
+nondeterministically — exclude them (`diff -r -x "*.frx"`).
 
 The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
 
@@ -94,10 +95,18 @@ COM argument fails; the optional flags must be named. Hence
 **openpyxl mutates the worksheet while you read it.** `sheet["A1"]` and
 `sheet.iter_rows(...)` *create* the cells they touch, so `max_row`,
 `max_column` and `calculate_dimension()` change depending on what the exporter
-already read. `main.py` builds `sheet.json` after reading cells and therefore
-reports an inflated used range.
+already read. Hence `capture_used_range()`, called before anything reads a cell,
+and `export_sheet_free_cells` walking `sheet._cells` instead of `iter_rows()` —
+openpyxl offers no public non-mutating iteration for a normal worksheet. Keep new
+code away from `iter_rows()` unless the inflation does not matter.
 
-**umya-spreadsheet surprises**, all verified against 2.3.3:
+**Sheet-scoped defined names hide on the worksheet.** openpyxl puts them in
+`ws.defined_names`, not `Workbook.defined_names`, so reading only the workbook
+loses them silently.
+
+**umya-spreadsheet surprises**, all verified against 2.3.3. The last three are
+worked around by reading the xlsx package directly in `rust_cli/src/package.rs`;
+the others are handled inline:
 - `Worksheet::get_sheet_state()` returns a field the reader never fills — always
   empty. The real value is `get_state()`, an enum needing `EnumTrait` in scope.
 - Defined names are split: sheet-scoped ones and ones whose address names a sheet

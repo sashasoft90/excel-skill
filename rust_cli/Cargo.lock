@@ -376,11 +376,13 @@ dependencies = [
  "anyhow",
  "clap",
  "encoding_rs",
+ "quick-xml",
  "regex",
  "serde",
  "serde_json",
  "umya-spreadsheet",
  "windows",
+ "zip",
 ]
 
 [[package]]

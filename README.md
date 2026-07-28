@@ -72,28 +72,21 @@ Current migration status:
 Both `export` and `import-vba` are implemented natively in Rust, including the
 Excel automation for VBA and Power Query — nothing calls back into Python.
 
-Verified against a real workbook (39 VBA components, 19 tables, 166 defined
-names, 12 Power Query queries): macros, `.pq` queries, worksheet data and table
-content are byte-identical to the Python snapshot. Known remaining differences:
+The two implementations produce **byte-identical snapshots**, verified on a real
+workbook (39 VBA components, 19 tables, 166 defined names, 12 Power Query
+queries) and on a fixture covering dates, durations, booleans, empty strings,
+calculated columns and every kind of defined name. Repeated runs are also
+byte-identical to each other.
 
-- **Rust exports more.** Sheet-scoped defined names are missing from the Python
-  snapshot, because openpyxl keeps them on the worksheet rather than in
-  `Workbook.defined_names`.
-- **Rust reports the used range correctly.** Python's `max_row`, `max_column`
-  and `dimensions` are inflated by openpyxl materializing cells as the exporter
-  reads them.
-- **Table order.** Rust sorts tables by name; Python emits them in read order.
-- **Empty-string cells are lost in Rust.** `umya-spreadsheet` collapses a cell
-  holding an empty shared string into a blank cell, so those entries do not
-  reach `data.json` — and in a table column the remaining values shift up.
-- **`pivot_ranges` is always empty in Rust.** `umya-spreadsheet` parses pivot
-  tables but does not expose them outside the crate.
-- **`defined_names` carries fewer fields in Rust** (`comment`, `function`,
-  `vb_procedure`, `xlm` and friends), which `umya-spreadsheet` does not parse.
+The one exception is UserForm `.frx` resources, and it is not an implementation
+difference: Excel's own `VBComponent.Export` writes different bytes on every
+run, so two consecutive runs of the *same* CLI disagree. Those files are noise
+in Git for any workbook containing forms.
 
-Unrelated to the implementation split, exported UserForm `.frx` resources are
-not reproducible: Excel's own `VBComponent.Export` writes different bytes on
-every run, so those files show up as noise in Git no matter which CLI ran.
+Because `umya-spreadsheet` does not expose everything the snapshot needs, the
+Rust exporter also reads the xlsx package directly (`rust_cli/src/package.rs`)
+for defined-name attributes, pivot table ranges, and which cells hold an empty
+string.
 
 To import VBA changes from an exported snapshot back into a workbook:
 
