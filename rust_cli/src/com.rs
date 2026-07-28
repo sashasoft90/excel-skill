@@ -10,11 +10,11 @@ use std::ptr;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
-    DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, IDispatch,
+    CLSCTX_LOCAL_SERVER, CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, COINIT_APARTMENTTHREADED, CreateBindCtx, DISPATCH_FLAGS, DISPATCH_METHOD,
+    DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, GetRunningObjectTable,
+    IDispatch, IMoniker,
 };
-use windows::Win32::System::Ole::GetActiveObject;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, GUID, HSTRING, Interface, PCWSTR};
 
@@ -53,14 +53,47 @@ pub fn create_instance(prog_id: &str) -> Result<IDispatch> {
     }
 }
 
-/// Attaches to an already-running instance of `prog_id`, if any (equivalent to
-/// `win32com.client.GetActiveObject`).
-pub fn get_active_object(prog_id: &str) -> Option<IDispatch> {
+/// Finds an object in the Running Object Table whose display name `accepts` likes.
+///
+/// Excel registers every open workbook in the ROT under its full path — that is the
+/// mechanism behind VBA's `GetObject("C:\...\book.xlsm")`. Enumerating the table is
+/// what makes "write into the copy the user already has open" reliable:
+/// `GetActiveObject` returns whichever instance registered itself first, so with
+/// more than one Excel running — including stray hidden ones left by crashed
+/// automation — the workbook is silently missed.
+pub fn find_running_object(accepts: impl Fn(&str) -> bool) -> Result<Option<IDispatch>> {
     unsafe {
-        let clsid = CLSIDFromProgID(&HSTRING::from(prog_id)).ok()?;
-        let mut unknown = None;
-        GetActiveObject(&clsid, None, &mut unknown).ok()?;
-        unknown?.cast::<IDispatch>().ok()
+        let table = GetRunningObjectTable(0).context("Failed to open the Running Object Table")?;
+        let bind_context = CreateBindCtx(0).context("Failed to create a COM bind context")?;
+        let monikers = table
+            .EnumRunning()
+            .context("Failed to enumerate the Running Object Table")?;
+
+        loop {
+            let mut entry: [Option<IMoniker>; 1] = [None];
+            let mut fetched = 0u32;
+
+            // Next reports S_FALSE once the table runs out, so the count decides.
+            if monikers.Next(&mut entry, Some(&mut fetched)).is_err() || fetched == 0 {
+                return Ok(None);
+            }
+            let Some(moniker) = entry[0].take() else {
+                continue;
+            };
+
+            let Ok(display_name) = moniker.GetDisplayName(&bind_context, None) else {
+                continue;
+            };
+            let name = display_name.to_string();
+            CoTaskMemFree(Some(display_name.as_ptr() as *const _));
+
+            if name.is_ok_and(|name| accepts(&name))
+                && let Ok(object) = table.GetObject(&moniker)
+                && let Ok(dispatch) = object.cast::<IDispatch>()
+            {
+                return Ok(Some(dispatch));
+            }
+        }
     }
 }
 

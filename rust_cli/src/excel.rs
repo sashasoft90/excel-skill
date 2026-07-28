@@ -9,7 +9,7 @@ use serde_json::Value;
 use windows::Win32::System::Com::IDispatch;
 
 use crate::com::{
-    ComGuard, call_get, call_method, call_method_with_args, get_active_object, get_property,
+    ComGuard, call_get, call_method, call_method_with_args, find_running_object, get_property,
     get_property_opt, put_property, to_dispatch, to_i32, to_string, var_bool, var_dispatch,
     var_i32, var_str,
 };
@@ -204,15 +204,11 @@ fn open_owned_workbook(workbook_path: &Path, read_only: bool) -> Result<ExcelWor
 }
 
 fn open_workbook_for_vba_import(workbook_path: &Path) -> Result<ExcelWorkbook> {
-    let workbook_key = normalize_path_key(workbook_path);
-
-    // A workbook already open in Excel is imported into in place, leaving that
-    // instance running afterwards.
-    if let Some(excel) = get_running_excel_app()
-        && let Some(workbook) = find_open_workbook(&excel, &workbook_key)?
-    {
+    // A workbook the user already has open is imported into in place, leaving that
+    // Excel instance running afterwards.
+    if let Some(workbook) = find_open_workbook(workbook_path)? {
         return Ok(ExcelWorkbook {
-            excel,
+            excel: to_dispatch(&get_property(&workbook, "Application")?)?,
             workbook,
             close_workbook: false,
             quit_excel: false,
@@ -222,8 +218,27 @@ fn open_workbook_for_vba_import(workbook_path: &Path) -> Result<ExcelWorkbook> {
     open_owned_workbook(workbook_path, false)
 }
 
-fn get_running_excel_app() -> Option<IDispatch> {
-    get_active_object(EXCEL_APPLICATION)
+/// Looks for the workbook in *any* running Excel instance.
+fn find_open_workbook(workbook_path: &Path) -> Result<Option<IDispatch>> {
+    let workbook_key = normalize_path_key(workbook_path);
+
+    let Some(candidate) = find_running_object(|display_name| {
+        normalize_path_key(Path::new(display_name)) == workbook_key
+    })?
+    else {
+        return Ok(None);
+    };
+
+    // The table holds more than workbooks, and a moniker's display name is not
+    // proof of type: confirm through the object itself before writing to it.
+    let Some(full_name) = get_property_opt(&candidate, "FullName")? else {
+        return Ok(None);
+    };
+    if normalize_path_key(Path::new(&to_string(&full_name)?)) != workbook_key {
+        return Ok(None);
+    }
+
+    Ok(Some(candidate))
 }
 
 fn create_excel_app() -> Result<IDispatch> {
@@ -261,19 +276,6 @@ fn get_vb_project(workbook: &IDispatch) -> Result<IDispatch> {
     to_dispatch(&get_property(workbook, "VBProject").context(
         "Unable to access the VBA project. In Excel, enable 'Trust access to the VBA project object model' and make sure the workbook is not protected.",
     )?)
-}
-
-fn find_open_workbook(excel: &IDispatch, workbook_key: &str) -> Result<Option<IDispatch>> {
-    let workbooks = to_dispatch(&get_property(excel, "Workbooks")?)?;
-    let count = to_i32(&get_property(&workbooks, "Count")?)?;
-    for index in 1..=count {
-        let workbook = to_dispatch(&call_get(&workbooks, "Item", vec![var_i32(index)])?)?;
-        let full_name = to_string(&get_property(&workbook, "FullName")?)?;
-        if normalize_path_key(Path::new(&full_name)) == workbook_key {
-            return Ok(Some(workbook));
-        }
-    }
-    Ok(None)
 }
 
 fn import_vba_component(

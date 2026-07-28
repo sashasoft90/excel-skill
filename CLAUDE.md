@@ -76,7 +76,9 @@ The output directory is **recreated on every run** (`recreate_directory`) — th
 - `document_module` (type 100: `ThisWorkbook`, sheet modules) **cannot** be removed/re-added. Its code is replaced in place via `CodeModule.DeleteLines` + `AddFromString`, after `strip_vba_export_metadata()` removes the `VERSION`/`BEGIN…END`/`Attribute VB_*` header that `Export` wrote.
 - All other types are removed from `VBComponents` and re-`Import`ed from file.
 - Replacing an existing document module with a non-document type is a hard error.
-- If the target workbook is already open in Excel, the import goes into that live instance and does not close it (`GetActiveObject` + `FullName` match); otherwise a private Excel instance is created, the file opened read-write, saved, and closed.
+- If the target workbook is already open in Excel, the import goes into that live instance and leaves it running; otherwise a private Excel instance is created, the file opened read-write, saved, and closed.
+- Finding that live workbook goes through the **Running Object Table**, not `GetActiveObject`. Excel registers every open workbook in the ROT under its full path, so enumerating it finds the workbook whichever instance holds it. `GetActiveObject` returns whichever instance registered first, so with several Excel processes — easily caused by a stray hidden one from crashed automation — it misses the workbook and the import silently falls back to the copy on disk. Do not "simplify" this back.
+- Either way the import calls `Workbook.Save`, so importing into an open workbook also commits whatever unsaved edits the user had in it.
 
 ## Traps
 
