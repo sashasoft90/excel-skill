@@ -55,6 +55,38 @@ When you intend to change the output format, regenerate the snapshot with
 `task accept-snapshot` and **review that diff carefully** — it is the only thing
 standing between a deliberate format change and a silent regression.
 
+## Releasing
+
+Distribution is GitHub Releases only — no package manager. `.github/workflows/release.yml`
+runs on a `v*` tag and publishes the binary, a `.zip` that also carries `skills\`,
+`install.ps1`, and `SHA256SUMS`.
+
+Steps for a release:
+
+1. Bump `version` in `Cargo.toml`.
+2. **Regenerate the golden snapshot** — `task accept-snapshot`. The version string
+   lands in `workbook.json` as `generated_by`, so a bump makes `tests/golden.rs` fail
+   until the snapshot is refreshed. The diff should be exactly that one line; if it is
+   not, something else changed and needs review.
+3. Commit, tag `vX.Y.Z`, push the tag.
+
+Two things the workflow deliberately does:
+
+- **The binary is built once** and every asset reuses that same file. Rust builds are
+  not reproducible, so rebuilding would change the checksum and break anything that
+  pinned it.
+- **Hashing goes through .NET**, not `Get-FileHash`. That cmdlet lives in a module and
+  a restricted PowerShell can be missing it — `install.ps1` hits the same constraint on
+  client machines, so both sides compute checksums the same way.
+
+CI (`ci.yml`) runs fmt, clippy and **only the unit tests**: GitHub's runners have no
+Office, so `tests/golden.rs` cannot run there. It has to be run on a machine with Excel
+before tagging.
+
+`install.ps1` must stay **pure ASCII**. Windows PowerShell 5.1 reads a `.ps1` without a
+BOM as ANSI, so a stray em dash decodes to garbage and breaks string parsing — with
+cascading syntax errors that point nowhere near the real line.
+
 ## Architecture
 
 ### Three readers, split by what can see the data
