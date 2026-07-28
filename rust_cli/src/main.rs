@@ -1,7 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+mod com;
+mod excel;
+
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -130,7 +132,7 @@ fn run() -> Result<()> {
             println!("Exported workbook snapshot to {}", output.display());
         }
         Commands::ImportVba { workbook, input } => {
-            import_vba_with_python_fallback(&workbook, &input)?;
+            excel::import_vba_project(&workbook, &input)?;
             println!("Imported VBA components from {} into {}", input.display(), workbook.display());
         }
     }
@@ -201,8 +203,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         });
     }
 
-    manifest.vba_components = export_vba_components_with_python_fallback(workbook_path, output_dir)?;
-    manifest.power_queries = export_power_queries_with_python_fallback(workbook_path, output_dir)?;
+    manifest.vba_components = excel::export_vba_components(workbook_path, output_dir)?;
+    manifest.power_queries = excel::export_power_queries(workbook_path, output_dir)?;
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
     Ok(())
@@ -221,25 +223,10 @@ fn recreate_directory(path: &Path) -> Result<()> {
 }
 
 fn export_defined_names(workbook: &Spreadsheet) -> Vec<DefinedNameEntry> {
-    let mut seen = BTreeSet::new();
     let mut entries = Vec::new();
 
     for defined_name in workbook.get_defined_names() {
-        let entry = serialize_defined_name(defined_name, None);
-        let key = (entry.name.clone(), entry.scope.clone(), entry.formula.clone());
-        if seen.insert(key) {
-            entries.push(entry);
-        }
-    }
-
-    for sheet in workbook.get_sheet_collection() {
-        for defined_name in sheet.get_defined_names() {
-            let entry = serialize_defined_name(defined_name, Some(sheet.get_name()));
-            let key = (entry.name.clone(), entry.scope.clone(), entry.formula.clone());
-            if seen.insert(key) {
-                entries.push(entry);
-            }
-        }
+        entries.push(serialize_defined_name(workbook, defined_name));
     }
 
     entries.sort_by(|left, right| {
@@ -257,11 +244,13 @@ fn export_defined_names(workbook: &Spreadsheet) -> Vec<DefinedNameEntry> {
     entries
 }
 
-fn serialize_defined_name(defined_name: &DefinedName, worksheet_scope: Option<&str>) -> DefinedNameEntry {
-    let scope = if let Some(scope_name) = worksheet_scope {
-        scope_name.to_string()
-    } else if defined_name.has_local_sheet_id() {
-        format!("sheet#{}", defined_name.get_local_sheet_id())
+fn serialize_defined_name(workbook: &Spreadsheet, defined_name: &DefinedName) -> DefinedNameEntry {
+    let scope = if defined_name.has_local_sheet_id() {
+        workbook
+            .get_sheet_collection()
+            .get(*defined_name.get_local_sheet_id() as usize)
+            .map(|sheet| sheet.get_name().to_string())
+            .unwrap_or_else(|| format!("sheet#{}", defined_name.get_local_sheet_id()))
     } else {
         "workbook".to_string()
     };
@@ -439,6 +428,9 @@ fn normalize_cell_value(cell: &Cell) -> Value {
     }
 
     if let Some(number) = cell.get_value_number() {
+        if number.fract() == 0.0 && number >= i64::MIN as f64 && number <= i64::MAX as f64 {
+            return Value::Number(Number::from(number as i64));
+        }
         if let Some(json_number) = Number::from_f64(number) {
             return Value::Number(json_number);
         }
@@ -464,89 +456,6 @@ fn normalize_sheet_state(state: &str) -> String {
     }
 }
 
-fn export_vba_components_with_python_fallback(
-    workbook_path: &Path,
-    output_dir: &Path,
-) -> Result<Vec<Value>> {
-    run_python_json_helper(
-        "main.export_vba_components",
-        workbook_path,
-        output_dir,
-    )
-}
-
-fn export_power_queries_with_python_fallback(
-    workbook_path: &Path,
-    output_dir: &Path,
-) -> Result<Vec<Value>> {
-    run_python_json_helper(
-        "main.export_power_queries",
-        workbook_path,
-        output_dir,
-    )
-}
-
-fn import_vba_with_python_fallback(workbook_path: &Path, input_dir: &Path) -> Result<()> {
-    run_python_void_helper("main.import_vba_project", workbook_path, input_dir)
-}
-
-fn run_python_json_helper(function_name: &str, first_path: &Path, second_path: &Path) -> Result<Vec<Value>> {
-    let script = build_python_helper_script(function_name, first_path, second_path, true)?;
-    let output = run_python_script(&script)?;
-    let parsed: Vec<Value> = serde_json::from_slice(&output.stdout)
-        .with_context(|| format!("Failed to parse JSON from Python helper {function_name}"))?;
-    Ok(parsed)
-}
-
-fn run_python_void_helper(function_name: &str, first_path: &Path, second_path: &Path) -> Result<()> {
-    let script = build_python_helper_script(function_name, first_path, second_path, false)?;
-    run_python_script(&script)?;
-    Ok(())
-}
-
-fn build_python_helper_script(
-    function_name: &str,
-    first_path: &Path,
-    second_path: &Path,
-    emit_json: bool,
-) -> Result<String> {
-    let repo_root = repo_root();
-    let repo_root_literal = serde_json::to_string(&repo_root.to_string_lossy())?;
-    let first_literal = serde_json::to_string(&first_path.to_string_lossy())?;
-    let second_literal = serde_json::to_string(&second_path.to_string_lossy())?;
-
-    let mut script = format!(
-        "import json, sys\nfrom pathlib import Path\nsys.path.insert(0, {repo_root_literal})\nimport main\nresult = {function_name}(Path({first_literal}), Path({second_literal}))\n"
-    );
-    if emit_json {
-        script.push_str("print(json.dumps(result, ensure_ascii=False))\n");
-    }
-    Ok(script)
-}
-
-fn run_python_script(script: &str) -> Result<std::process::Output> {
-    let output = Command::new("uv")
-        .args(["run", "python", "-c", script])
-        .current_dir(repo_root())
-        .output()
-        .context("Failed to start Python fallback via uv")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        bail!(
-            "Python fallback failed.\nstdout:\n{}\nstderr:\n{}",
-            stdout.trim(),
-            stderr.trim()
-        );
-    }
-
-    Ok(output)
-}
-
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("rust_cli has repository parent")
-}
 
 fn resolve_defined_name_type(
     formula: &str,
@@ -622,7 +531,7 @@ fn column_number_to_letters(mut value: u32) -> String {
     letters.iter().rev().collect()
 }
 
-fn build_unique_names(names: &[String]) -> Result<BTreeMap<String, String>> {
+pub(crate) fn build_unique_names(names: &[String]) -> Result<BTreeMap<String, String>> {
     let mut seen = HashSet::new();
     let mut unique_names = BTreeMap::new();
 
@@ -634,7 +543,7 @@ fn build_unique_names(names: &[String]) -> Result<BTreeMap<String, String>> {
     Ok(unique_names)
 }
 
-fn uniquify_filename(file_name: String, seen: &mut HashSet<String>) -> String {
+pub(crate) fn uniquify_filename(file_name: String, seen: &mut HashSet<String>) -> String {
     let path = Path::new(&file_name);
     let stem = path
         .file_stem()
@@ -657,7 +566,7 @@ fn uniquify_filename(file_name: String, seen: &mut HashSet<String>) -> String {
     candidate
 }
 
-fn make_safe_filename(name: &str, suffix: &str) -> Result<String> {
+pub(crate) fn make_safe_filename(name: &str, suffix: &str) -> Result<String> {
     let invalid_filename_chars = Regex::new(r#"[<>:"/\\|?*\x00-\x1F]"#)?;
     let whitespace = Regex::new(r"\s+")?;
 
@@ -680,7 +589,7 @@ fn write_json<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
     Ok(())
 }
 
-fn write_text(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn write_text(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
