@@ -1,0 +1,136 @@
+---
+name: excel-workbook-git
+description: |
+  Work with Excel workbooks (.xlsm/.xlsx) under version control using the
+  `excel-skill-cli` tool. Use when: (1) the user asks what changed in a workbook or
+  wants workbook changes reviewable in Git, (2) a repository contains a snapshot
+  folder with `workbook.json`, `macros\`, `power_query\` and `worksheets\`,
+  (3) the user wants to read, review or edit VBA macros as files in the repository
+  and push them back into the workbook, (4) a `.xlsm` shows up as an unreviewable
+  binary diff, (5) the user asks to inspect a workbook's tables, defined names,
+  pivot ranges or Power Query without opening Excel. Covers the export/import
+  commands, the crucial one-way rule (only VBA imports back), how values are encoded
+  in the snapshot, and which diffs are meaningless noise.
+---
+
+# Excel workbooks in Git with `excel-skill-cli`
+
+## What the tool does
+
+`excel-skill-cli export` turns a workbook into a folder of text files that diff
+cleanly. `excel-skill-cli import-vba` writes VBA source from such a folder back into
+a workbook. Windows only, and Excel must be installed.
+
+```powershell
+excel-skill-cli export .\MyWorkbook.xlsm --output .\excel_snapshot
+excel-skill-cli import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
+```
+
+## The one-way rule — read this before editing anything
+
+**Only `macros\` is imported back into the workbook.** Everything else is export
+only:
+
+| In the snapshot | Editing it changes the workbook? |
+|---|---|
+| `macros\*.bas` `*.cls` `*.frm` | **Yes** — via `import-vba` |
+| `power_query\*.pq` | No |
+| `worksheets\*\data.json` `tables.json` `sheet.json` | No |
+| `defined_names\data.json` | No |
+| `workbook.json` | No — it is the manifest |
+
+So a request like "change this value in the workbook" is **not** done by editing
+`data.json`. Editing it silently accomplishes nothing, and the next export throws
+the edit away. Say so and change the workbook in Excel instead — or use the snapshot
+only to *find* what needs changing.
+
+Two more consequences:
+
+- `export` recreates the output folder from scratch every run. Never keep anything
+  of your own in it.
+- `export` reads the workbook **from disk**, so unsaved changes in an open Excel are
+  not captured. Ask the user to save first.
+
+## Reading a snapshot
+
+```text
+excel_snapshot\
+  workbook.json               # manifest: worksheets, vba_components, power_queries
+  defined_names\data.json     # name, scope, formula, destinations, flags
+  macros\<Component>.bas|.cls|.frm(+.frx)
+  power_query\<Query>.pq      # the M source
+  worksheets\<SheetName>\
+    sheet.json                # state, dimensions, tables, pivot_ranges
+    tables.json               # table content
+    data.json                 # populated cells outside any table
+    <TableName>\<Column>.txt  # one calculated-column formula per file
+```
+
+How values are encoded — knowing this avoids misreading a diff:
+
+- A formula is the string with its leading `=`; a plain value is a JSON number,
+  string, boolean or `null`.
+- Dates are ISO-8601 (`"2023-03-15T00:00:00"`, or `"12:00:00"` for a time-only
+  value). An elapsed-time format such as `[h]:mm` becomes **seconds** as a float.
+- A table column whose cells are a calculated formula is stored as a path to a
+  `.txt` file holding that one formula; non-formula cells in the same column appear
+  under `overrides`.
+- Other table columns are **positional** lists: a blank inside the data is `null` so
+  every later value stays on its row. A trailing run of blanks is dropped, so a
+  column may be shorter than the table.
+- `scope` on a defined name is `"workbook"` or the worksheet name.
+
+## Common workflows
+
+**Review what changed in a workbook.** Export into the existing snapshot folder and
+read the diff:
+
+```powershell
+excel-skill-cli export .\MyWorkbook.xlsm --output .\excel_snapshot
+git diff -- .\excel_snapshot
+```
+
+**Edit a macro as a file.** Edit `macros\<Module>.bas`, then push it back:
+
+```powershell
+excel-skill-cli import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
+```
+
+The workbook does **not** have to be closed. If it is open, the import goes into
+that open workbook and leaves Excel running. Note this also saves the workbook, so
+any unsaved edits the user had get committed to disk as well — mention that before
+running it on a workbook someone is working in.
+
+**Restore macros from Git.** Check out the snapshot folder at the desired revision,
+then `import-vba`. Only VBA is restored; sheet contents are not.
+
+## Diffs that are noise, not change
+
+- **`macros\*.frx`** (UserForm binary resources) differ after *every* export even
+  when nothing changed — Excel stamps a timestamp into them and leaves string
+  padding uninitialized. Never present these as a change; when comparing two
+  snapshots, exclude them: `diff -r -x "*.frx"`.
+- **`vba_components` order in `workbook.json`** churns after an `import-vba`,
+  because re-imported components land at the end of Excel's collection. Nothing is
+  lost.
+
+## Errors and what they actually mean
+
+- *"Unable to access the VBA project…"* — Excel's Trust Center setting **Trust
+  access to the VBA project object model** is off. It must be enabled by the user;
+  it cannot be set from the CLI.
+- *"Snapshot manifest not found"* — the `--input` folder is not an export (no
+  `workbook.json`).
+- *"property OleObjectBlob … invalid file reference"* on import — a `.frm` is
+  present without its matching `.frx`. Both files are required for a UserForm.
+
+Errors that come from Excel are **localized to the Office UI language**, so match on
+what the message is about rather than its exact wording.
+
+## Notes
+
+- Sheet folder names are sanitized for Windows and de-duplicated, so a folder name
+  may not equal the sheet name exactly — `sheet.json` and `workbook.json` carry the
+  real `name`.
+- A workbook with no Power Query simply gets an empty `power_query\` folder.
+- The tool never modifies the workbook during `export`; it opens it read-only.

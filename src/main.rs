@@ -62,10 +62,12 @@ const SECONDS_PER_DAY: f64 = 86_400.0;
 
 #[derive(Parser)]
 #[command(
-    name = "excel-vba-export",
+    name = "excel-skill-cli",
     version,
-    about = "Export an Excel workbook into diff-friendly files: VBA, Power Query, \
-             defined names, sheet tables, and populated non-table cells."
+    about = "Put an Excel workbook under version control.\n\n\
+             `export` writes the workbook out as diff-friendly files — VBA, Power \
+             Query, defined names, sheet tables and populated non-table cells. \
+             `import-vba` writes VBA source from such a snapshot back into a workbook."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -74,13 +76,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Export a workbook into a folder of diff-friendly files.
+    ///
+    /// The output folder is recreated from scratch on every run, so items deleted in
+    /// Excel disappear from Git too — keep nothing of your own in it. The workbook is
+    /// read from disk and opened read-only, so save it in Excel first.
     Export {
+        /// The .xlsm or .xlsx workbook to export.
         workbook: PathBuf,
+        /// Destination folder for the snapshot. Recreated on every run.
         #[arg(short, long)]
         output: PathBuf,
     },
+
+    /// Import VBA source from a snapshot back into a workbook.
+    ///
+    /// Only VBA is imported: Power Query, sheet data, tables and defined names in a
+    /// snapshot are export-only. The workbook does not need to be closed — if it is
+    /// open, the import goes into that open copy. Either way the workbook is saved
+    /// afterwards, which also commits any unsaved edits it had.
     ImportVba {
+        /// The .xlsm workbook to import into.
         workbook: PathBuf,
+        /// A folder produced by `export`, containing workbook.json and macros\.
         #[arg(short, long)]
         input: PathBuf,
     },

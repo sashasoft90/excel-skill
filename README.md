@@ -30,13 +30,13 @@ This targets `.xlsm` and `.xlsx` workbooks on Windows.
 cargo build --release
 ```
 
-The result is a single self-contained `target\release\excel-vba-export.exe`.
+The result is a single self-contained `target\release\excel-skill-cli.exe`.
 
 ## Usage
 
 ```powershell
-excel-vba-export export .\MyWorkbook.xlsm --output .\excel_snapshot
-excel-vba-export import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
+excel-skill-cli export .\MyWorkbook.xlsm --output .\excel_snapshot
+excel-skill-cli import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
 ```
 
 Or through the task runner:
@@ -96,6 +96,23 @@ excel_snapshot\
   timestamp into them and leaves string padding uninitialized, so they differ on
   every export even when nothing changed. Workbooks with forms will show those files
   as modified in Git; see [`docs/TODO.md`](docs/TODO.md).
+
+## Using it with an AI coding agent
+
+`skills\excel-workbook-git\` is a skill for AI agents that support them (Claude Code
+and compatible tools). It teaches the agent the commands, how to read a snapshot, and
+the rules that are easy to get wrong — above all that **only `macros\` is imported
+back**, so editing `data.json` to "change a value" does nothing.
+
+Install it by copying the folder next to your other skills:
+
+```powershell
+# just this project
+Copy-Item -Recurse .\skills\excel-workbook-git .\.claude\skills\
+
+# or for every project
+Copy-Item -Recurse .\skills\excel-workbook-git $HOME\.claude\skills\
+```
 
 ## Development
 

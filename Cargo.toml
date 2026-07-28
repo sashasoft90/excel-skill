@@ -1,11 +1,11 @@
 [package]
-name = "excel-vba-export"
+name = "excel-skill-cli"
 version = "0.1.0"
 edition = "2024"
-description = "Diff-friendly Excel workbook exporter for VBA and workbook content."
+description = "Put Excel workbooks under version control: export them to diff-friendly files and import VBA back."
 readme = "README.md"
 license = "MIT"
-repository = "https://github.com/AlexSacharov/excel-skill"
+repository = "https://github.com/sashasoft90/excel-skill"
 
 [dependencies]
 anyhow = "1.0.102"

@@ -30,7 +30,7 @@ fn export_matches_the_committed_snapshot() {
         fs::remove_dir_all(&actual).expect("failed to clear the previous export");
     }
 
-    let output = Command::new(env!("CARGO_BIN_EXE_excel-vba-export"))
+    let output = Command::new(env!("CARGO_BIN_EXE_excel-skill-cli"))
         .arg("export")
         .arg(&workbook)
         .arg("--output")

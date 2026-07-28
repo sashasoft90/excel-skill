@@ -6,12 +6,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A CLI that exports an Excel workbook (`.xlsm`/`.xlsx`) into a folder of diff-friendly files so workbook changes show up as normal file diffs in Git, plus an `import-vba` command that writes VBA source from a snapshot back into a workbook.
 
-A single Rust binary, `excel-vba-export`, with the crate at the repository root
+A single Rust binary, `excel-skill-cli`, with the crate at the repository root
 (`src/`). It used to be a Python CLI plus a Rust port; the Python implementation was
 removed once the two produced byte-identical snapshots and that output was frozen as
 the golden test. Git history before that point contains `main.py` and `rust_cli/`.
 
 The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
+
+`skills/excel-workbook-git/` is a shipped artifact, not documentation about this
+repository: it is the skill *users* install so their agent can drive the CLI against
+their own workbooks. Any change to the CLI surface or the snapshot format has to be
+reflected there too — especially the one-way rule that only `macros\` imports back,
+which is the mistake it exists to prevent.
 
 ## Commands
 
