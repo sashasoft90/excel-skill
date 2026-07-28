@@ -13,7 +13,7 @@ the golden test. Git history before that point contains `main.py` and `rust_cli/
 
 The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
 
-`skills/excel-workbook-git/` is a shipped artifact, not documentation about this
+`skills/excel-cli/` is a shipped artifact, not documentation about this
 repository: it is the skill *users* install so their agent can drive the CLI against
 their own workbooks. Any change to the CLI surface or the snapshot format has to be
 reflected there too — especially the one-way rule that only `macros\` imports back,

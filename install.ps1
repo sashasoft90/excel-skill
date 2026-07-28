@@ -22,7 +22,7 @@ param(
     # Install somewhere other than the default per-user location.
     [string] $InstallDir = "$env:LOCALAPPDATA\Programs\excel-skill-cli",
 
-    # Also drop skills\excel-workbook-git into .\.claude\skills of the current folder.
+    # Also drop skills\excel-cli into .\.claude\skills of the current folder.
     [switch] $InstallSkill
 )
 
@@ -119,14 +119,14 @@ try {
     }
 
     if ($InstallSkill) {
-        $skillSource = Join-Path $InstallDir 'skills\excel-workbook-git'
+        $skillSource = Join-Path $InstallDir 'skills\excel-cli'
         $skillTarget = Join-Path (Get-Location) '.claude\skills'
         if (Test-Path $skillSource) {
             New-Item -ItemType Directory -Path $skillTarget -Force | Out-Null
             Copy-Item $skillSource $skillTarget -Recurse -Force
             Write-Host "Installed the agent skill into $skillTarget." -ForegroundColor Green
         } else {
-            Write-Warning "The release did not contain skills\excel-workbook-git."
+            Write-Warning "The release did not contain skills\excel-cli."
         }
     }
 

@@ -119,7 +119,7 @@ excel_snapshot\
 
 ## Using it with an AI coding agent
 
-`skills\excel-workbook-git\` is a skill for AI agents that support them (Claude Code
+`skills\excel-cli\` is a skill for AI agents that support them (Claude Code
 and compatible tools). It teaches the agent the commands, how to read a snapshot, and
 the rules that are easy to get wrong — above all that **only `macros\` is imported
 back**, so editing `data.json` to "change a value" does nothing.
@@ -128,10 +128,10 @@ Install it by copying the folder next to your other skills:
 
 ```powershell
 # just this project
-Copy-Item -Recurse .\skills\excel-workbook-git .\.claude\skills\
+Copy-Item -Recurse .\skills\excel-cli .\.claude\skills\
 
 # or for every project
-Copy-Item -Recurse .\skills\excel-workbook-git $HOME\.claude\skills\
+Copy-Item -Recurse .\skills\excel-cli $HOME\.claude\skills\
 ```
 
 ## Development

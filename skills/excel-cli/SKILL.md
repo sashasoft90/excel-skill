@@ -1,5 +1,5 @@
 ---
-name: excel-workbook-git
+name: excel-cli
 description: |
   Work with Excel workbooks (.xlsm/.xlsx) under version control using the
   `excel-skill-cli` tool. Use when: (1) the user asks what changed in a workbook or
