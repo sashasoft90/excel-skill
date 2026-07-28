@@ -10,8 +10,8 @@ use std::ptr;
 
 use anyhow::{Context, Result, bail};
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, COINIT_APARTMENTTHREADED, CreateBindCtx, DISPATCH_FLAGS, DISPATCH_METHOD,
+    CLSCTX_LOCAL_SERVER, CLSIDFromProgID, COINIT_APARTMENTTHREADED, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, CreateBindCtx, DISPATCH_FLAGS, DISPATCH_METHOD,
     DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO, GetRunningObjectTable,
     IDispatch, IMoniker,
 };

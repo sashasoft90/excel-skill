@@ -6,14 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A CLI that exports an Excel workbook (`.xlsm`/`.xlsx`) into a folder of diff-friendly files so workbook changes show up as normal file diffs in Git, plus an `import-vba` command that writes VBA source from a snapshot back into a workbook.
 
-Two parallel implementations exist:
-- `main.py` — the reference Python implementation (single module, packaged as console script `excel-vba-export`).
-- `rust_cli/` — a Rust port of both `export` and `import-vba`, including native COM automation. It does **not** shell out to Python.
-
-The two produce byte-identical snapshots, so diffing their output on the same
-workbook is the regression test for any change to either one. The only expected
-difference is UserForm `.frx` resources, which Excel itself writes
-nondeterministically — exclude them (`diff -r -x "*.frx"`).
+A single Rust binary, `excel-vba-export`, with the crate at the repository root
+(`src/`). It used to be a Python CLI plus a Rust port; the Python implementation was
+removed once the two produced byte-identical snapshots and that output was frozen as
+the golden test. Git history before that point contains `main.py` and `rust_cli/`.
 
 The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
 
@@ -22,36 +18,57 @@ The project is Windows-only: it requires Microsoft Excel installed and **Trust a
 A `Taskfile.yml` exists — prefer `task` over raw commands.
 
 ```powershell
-task sync                                                  # uv sync
+task build
+task test         # unit tests plus the golden snapshot comparison (needs Excel)
+task test-unit    # only the fast unit tests, no Excel
+task lint         # cargo fmt --check and clippy
 task export WORKBOOK=.\MyWorkbook.xlsm OUTPUT=.\snapshot
-task rust-test
-task rust-export WORKBOOK=.\MyWorkbook.xlsm OUTPUT=.\snapshot_rs
-task rust-import-vba WORKBOOK=.\MyWorkbook.xlsm INPUT=.\snapshot
+task import-vba WORKBOOK=.\MyWorkbook.xlsm INPUT=.\snapshot
+task accept-snapshot   # regenerate tests\expected after an intended format change
 ```
 
-Underlying invocations:
+Single test by name: `cargo test strips_vba_export_headers`.
 
-```powershell
-uv run excel-vba-export export .\MyWorkbook.xlsm --output .\snapshot
-uv run excel-vba-export import-vba .\MyWorkbook.xlsm --input .\snapshot
-uv run python -m compileall .\main.py                      # syntax check; there is no Python test suite
+### Testing strategy
 
-cargo test --manifest-path .\rust_cli\Cargo.toml
-cargo test --manifest-path .\rust_cli\Cargo.toml strips_vba_export_headers   # single test by name
-```
+Two layers, and the split matters:
 
-Rust tests are unit tests inside `#[cfg(test)] mod tests` in `main.rs` and `excel.rs`; they cover pure helpers only (filename sanitizing, column letters, defined-name regex, VBA header stripping) and never touch Excel. Anything COM-related must be verified manually against a real workbook.
+- **Unit tests** in `#[cfg(test)] mod tests` inside each module cover pure helpers —
+  filename sanitizing, column letters, date-format classification, XML parsing. They
+  never touch Excel and run in milliseconds.
+- **`tests/golden.rs`** runs the real binary over `tests/fixture.xlsm` and compares
+  the whole snapshot byte for byte against `tests/expected`. This is the test that
+  catches actual regressions; every bug this exporter has had (path handling, lost
+  defined names, sheet metadata, cell typing, line endings, ordering) shows up only
+  in the finished snapshot, not in a helper. It needs Excel and takes a few seconds.
+
+The fixture has no UserForms on purpose: Excel writes `.frx` resources
+non-reproducibly, so a fixture with forms could not be compared byte for byte.
+
+When you intend to change the output format, regenerate the snapshot with
+`task accept-snapshot` and **review that diff carefully** — it is the only thing
+standing between a deliberate format change and a silent regression.
 
 ## Architecture
 
-### Two-source-of-truth export
+### Three readers, split by what can see the data
 
-Both implementations split the export by *what can read the data*, not by feature area:
+The export is organized by *how the data is reachable*, not by feature area. Knowing
+which of the three a field comes from tells you where to look when it is wrong:
 
-1. **File-level reader** — Python uses `openpyxl` (`load_workbook(data_only=False, keep_vba=True, keep_links=True)`), Rust uses `umya-spreadsheet`. This produces workbook structure, defined names, worksheet metadata, tables, and free cells. No Excel process involved.
-2. **COM automation** — needed for VBA components and Power Query, which neither library can read. Python uses `win32com.client`; Rust implements late-bound `IDispatch` by hand in `rust_cli/src/com.rs` (`get_property` / `put_property` / `call_method` / `call_get`), used by `rust_cli/src/excel.rs`.
+1. **`umya-spreadsheet`** (`src/main.rs`) — workbook structure, worksheet metadata,
+   tables and cells, straight from the file. No Excel process involved.
+2. **The xlsx package itself** (`src/package.rs`) — what umya does not expose:
+   the full attribute set of defined names, pivot table ranges, and which cells hold
+   an empty string. Reads the zip and its XML directly.
+3. **Excel COM automation** (`src/excel.rs` over `src/com.rs`) — VBA components and
+   Power Query, which are not in the file's XML at all. `com.rs` implements
+   late-bound `IDispatch` by hand (`get_property` / `put_property` /
+   `call_method` / `call_method_with_args` / `call_get`).
 
-`workbook.json` is the manifest tying the two phases together: worksheet list plus the exported `vba_components` and `power_queries` entries. `import-vba` reads that manifest to know which files map to which components.
+`workbook.json` is the manifest tying the phases together: worksheet list plus the
+exported `vba_components` and `power_queries` entries. `import-vba` reads that
+manifest to know which files map to which components.
 
 ### Snapshot layout
 
@@ -88,27 +105,15 @@ Each of these cost real debugging time; none is discoverable from the API surfac
 Windows, and `Workbooks.Open` then fails with nothing but "the Open method of the
 Workbooks object could not be executed". Paths handed to Excel must be absolute
 (Excel resolves relative ones against *its* working directory, not yours) and
-free of the prefix — see `excel_path_string` in `rust_cli/src/excel.rs`.
+free of the prefix — see `excel_path_string` in `src/excel.rs`.
 
 **`Workbooks.Open` needs its filename positional.** Passing `Filename` as a named
 COM argument fails; the optional flags must be named. Hence
 `call_method_with_args`, which takes both.
 
-**openpyxl mutates the worksheet while you read it.** `sheet["A1"]` and
-`sheet.iter_rows(...)` *create* the cells they touch, so `max_row`,
-`max_column` and `calculate_dimension()` change depending on what the exporter
-already read. Hence `capture_used_range()`, called before anything reads a cell,
-and `export_sheet_free_cells` walking `sheet._cells` instead of `iter_rows()` —
-openpyxl offers no public non-mutating iteration for a normal worksheet. Keep new
-code away from `iter_rows()` unless the inflation does not matter.
-
-**Sheet-scoped defined names hide on the worksheet.** openpyxl puts them in
-`ws.defined_names`, not `Workbook.defined_names`, so reading only the workbook
-loses them silently.
-
-**umya-spreadsheet surprises**, all verified against 2.3.3. The last three are
-worked around by reading the xlsx package directly in `rust_cli/src/package.rs`;
-the others are handled inline:
+**umya-spreadsheet surprises**, all verified against 2.3.3. The middle three are
+worked around by reading the xlsx package directly in `src/package.rs`; the others
+are handled inline:
 - `Worksheet::get_sheet_state()` returns a field the reader never fills — always
   empty. The real value is `get_state()`, an enum needing `EnumTrait` in scope.
 - Defined names are split: sheet-scoped ones and ones whose address names a sheet
@@ -118,16 +123,22 @@ the others are handled inline:
   unreachable from outside the crate.
 - A cell holding an empty shared string decays to `CellRawValue::Empty`,
   indistinguishable from a blank cell.
-- `calculate_worksheet_dimension()` always anchors at A1; openpyxl spans the
-  populated cells instead.
+- `calculate_worksheet_dimension()` always anchors at A1, while the snapshot spans
+  the populated cells — hence `sheet_bounds()`.
 - `helper::date::excel_to_date_time_object` treats a serial below 1 as a *Unix*
   timestamp, so sub-day values must be formatted by hand.
 
-**Normalize newlines from XML, never from COM.** XML parsers must collapse CRLF,
-which openpyxl gets for free and quick-xml (under umya) does not — multi-line
-formulas arrive with CRLF and need `normalize_newlines`. Power Query text comes
-from COM, where Python does *not* normalize, so normalizing it would create a
-new divergence.
+**Normalize newlines from XML, never from COM.** An XML parser is required to collapse
+CRLF, but quick-xml (under umya) hands back the raw bytes, so multi-line formulas
+arrive with Excel's CRLF and need `normalize_newlines`. Power Query text comes from
+COM and must be left alone — normalizing it would change the snapshot.
+
+**The snapshot format follows openpyxl's semantics** because the exporter was
+validated against a Python implementation built on it. That is why dates become
+ISO-8601 strings, an elapsed-time format becomes seconds as a float, and
+`is_date_format` is a faithful port including its quirks (`[h]:mm` is a duration,
+`yy/mm/dd@` is still a date). Don't "clean up" that classification — it is
+deliberate, and `tests/expected` encodes it.
 
 **`.frx` exports are not reproducible.** Excel's `VBComponent.Export` writes
 different bytes for UserForm resources on every run; two consecutive runs of the
@@ -152,8 +163,7 @@ formulas via `FormulaR1C1`.
 - All artifacts go through `write_json()` / `write_text()`, which force UTF-8, LF newlines, and a trailing newline. Do not write files directly.
 - Worksheet data is split by semantic type. Keep VBA, Power Query, defined names, sheet metadata, table content, and free cells as separate artifacts rather than merging them.
 - Table calculated-column formulas live in separate `.txt` files referenced from `tables.json`; non-formula cells inside such a column are recorded under `overrides`.
-- Any change to export output must be mirrored in **both** `main.py` and `rust_cli/` so the two implementations stay comparable — the practical check is running both exports on the same workbook and diffing the output folders.
-- Prefer extending the single-module Python CLI over splitting it; packaging (`[tool.setuptools] py-modules = ["main"]`) expects `main.py`.
-- Both invocation styles must keep working: `uv run excel-vba-export ...` and `task ...`.
+- Table column values are positional: a blank inside the data is `null`, and only the trailing run of blanks is dropped. Never compact them — that silently shifts every later value onto the wrong row.
+- Any change to the output changes `tests/expected`. Regenerate it deliberately with `task accept-snapshot` and read the diff; never edit files under `tests/expected` by hand.
 - Use Windows-style paths in commands, docs, and examples.
 - Python: `>=3.13` (`.python-version` pins 3.14), always via `uv`. Rust: edition 2024.

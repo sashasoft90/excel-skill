@@ -1,108 +1,63 @@
 # Excel VBA exporter
 
-CLI for exporting an Excel workbook into diff-friendly files so workbook changes are visible in Git.
+A CLI that exports an Excel workbook into diff-friendly files, so workbook changes
+show up as normal file diffs in Git — and imports VBA source from such a snapshot
+back into a workbook.
 
 ## What it exports
 
 - VBA components into separate files under `macros\`
 - Power Query queries into separate `.pq` files under `power_query\`
-- Defined names into `defined_names\data.json` with scope, formula/reference, and destinations
+- Defined names into `defined_names\data.json` with scope, formula, destinations and
+  the rest of their attributes
 - Per worksheet:
-  - `sheet.json` with structural metadata
-  - `tables.json` with table data and calculated-column formulas
+  - `sheet.json` with structural metadata, including pivot table ranges
+  - `tables.json` with table content and calculated-column formulas
   - `data.json` with populated non-table cells
 
-This is aimed at `.xlsm` workbooks on Windows with Microsoft Excel installed.
+This targets `.xlsm` and `.xlsx` workbooks on Windows.
 
 ## Requirements
 
 - Windows
 - Microsoft Excel
 - In Excel: enable **Trust access to the VBA project object model**
+  (Trust Center → Macro Settings), needed for anything touching VBA
 
-## Install
-
-```powershell
-uv sync
-```
-
-## Task runner
+## Build
 
 ```powershell
-task sync
-task export WORKBOOK=.\MyWorkbook.xlsm OUTPUT=.\excel_snapshot
+cargo build --release
 ```
+
+The result is a single self-contained `target\release\excel-vba-export.exe`.
 
 ## Usage
 
 ```powershell
-uv run excel-vba-export export .\MyWorkbook.xlsm --output .\excel_snapshot
+excel-vba-export export .\MyWorkbook.xlsm --output .\excel_snapshot
+excel-vba-export import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
 ```
 
-or
+Or through the task runner:
 
 ```powershell
-uv run python .\main.py export .\MyWorkbook.xlsm --output .\excel_snapshot
+task export WORKBOOK=.\MyWorkbook.xlsm OUTPUT=.\excel_snapshot
+task import-vba WORKBOOK=.\MyWorkbook.xlsm INPUT=.\excel_snapshot
 ```
 
-## Experimental Rust CLI
+After exporting, commit the snapshot folder and review workbook changes as ordinary
+file diffs.
 
-The repository now also contains an experimental Rust implementation under `.\rust_cli\`.
+### Importing into an open workbook
 
-Run its tests:
+You do not have to close Excel. If the target workbook is already open, `import-vba`
+writes into that open workbook and leaves Excel running; it locates the workbook
+through the Running Object Table, so it works no matter how many Excel instances are
+running. Otherwise it opens the workbook from disk, imports, and saves it back.
 
-```powershell
-cargo test --manifest-path .\rust_cli\Cargo.toml
-```
-
-Run the Rust export:
-
-```powershell
-cargo run --manifest-path .\rust_cli\Cargo.toml -- export .\MyWorkbook.xlsm --output .\excel_snapshot_rs
-```
-
-Run `import-vba` through the Rust CLI:
-
-```powershell
-cargo run --manifest-path .\rust_cli\Cargo.toml -- import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
-```
-
-Current migration status:
-
-Both `export` and `import-vba` are implemented natively in Rust, including the
-Excel automation for VBA and Power Query — nothing calls back into Python.
-
-The two implementations produce **byte-identical snapshots**, verified on a large
-production workbook — dozens of VBA components, tables, Power Query queries and
-well over a hundred defined names — and on a fixture covering dates, durations,
-booleans, empty strings, calculated columns and every kind of defined name.
-Repeated runs are also byte-identical to each other.
-
-The one exception is UserForm `.frx` resources, and it is not an implementation
-difference: Excel's own `VBComponent.Export` writes different bytes on every
-run, so two consecutive runs of the *same* CLI disagree. Those files are noise
-in Git for any workbook containing forms.
-
-Because `umya-spreadsheet` does not expose everything the snapshot needs, the
-Rust exporter also reads the xlsx package directly (`rust_cli/src/package.rs`)
-for defined-name attributes, pivot table ranges, and which cells hold an empty
-string.
-
-To import VBA changes from an exported snapshot back into a workbook:
-
-```powershell
-uv run excel-vba-export import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
-```
-
-If the target workbook is already open in Excel, the command imports directly into
-that open workbook and leaves Excel running — you do not have to close it first.
-Otherwise it opens the workbook from disk, imports the VBA project, and saves it
-back to the same file path.
-
-Either way the workbook is saved afterwards, so an import into an open workbook
-also commits any unsaved edits you had in it.
-
-After export, commit the snapshot folder to Git and review workbook changes as normal file diffs.
+Either way the workbook is saved afterwards, so importing into an open workbook also
+commits any unsaved edits you had in it.
 
 ## Output example
 
@@ -127,5 +82,31 @@ excel_snapshot\
 
 ## Notes
 
-- The exporter recreates the output folder on each run so deleted Excel items disappear from Git too.
-- Table columns with calculated formulas are stored as separate `.txt` files and manual overrides are written into `tables.json`.
+- The exporter recreates the output folder on every run, so items deleted in Excel
+  disappear from Git too.
+- Table columns with calculated formulas are stored as separate `.txt` files;
+  non-formula cells inside such a column are recorded as `overrides` in
+  `tables.json`.
+- Values in a table column are positional, so a blank inside the data becomes `null`
+  and keeps every later value on its own row. A trailing run of blanks is dropped
+  rather than padding the file, since tables are routinely sized well beyond their
+  content.
+- Dates are written as ISO-8601, and an elapsed-time format (`[h]:mm`) as seconds.
+- **UserForm `.frx` resources are not reproducible.** Excel's own exporter stamps a
+  timestamp into them and leaves string padding uninitialized, so they differ on
+  every export even when nothing changed. Workbooks with forms will show those files
+  as modified in Git; see [`docs/TODO.md`](docs/TODO.md).
+
+## Development
+
+```powershell
+task test         # unit tests plus the golden snapshot comparison (needs Excel)
+task test-unit    # only the fast unit tests, no Excel
+task lint         # cargo fmt --check and clippy
+```
+
+`tests\golden.rs` exports `tests\fixture.xlsm` and compares the result byte for byte
+against the committed snapshot in `tests\expected`. That fixture covers tables with
+calculated columns, pivot tables, Power Query, defined names, and every VBA component
+type. When a format change is intended, regenerate the snapshot with
+`task accept-snapshot` and review the diff.

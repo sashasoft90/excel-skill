@@ -250,7 +250,11 @@ fn create_excel_app() -> Result<IDispatch> {
     Ok(excel)
 }
 
-fn open_excel_workbook(excel: &IDispatch, workbook_path: &Path, read_only: bool) -> Result<IDispatch> {
+fn open_excel_workbook(
+    excel: &IDispatch,
+    workbook_path: &Path,
+    read_only: bool,
+) -> Result<IDispatch> {
     let workbooks = to_dispatch(&get_property(excel, "Workbooks")?)?;
     let workbook_path_str = excel_path_string(workbook_path)?;
     let workbook_path_str = workbook_path_str.as_str();
@@ -378,8 +382,12 @@ fn read_vba_source_text(path: &Path) -> Result<String> {
     let raw = fs::read(path)?;
 
     if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8(raw[3..].to_vec())
-            .with_context(|| format!("Unable to decode VBA source file as UTF-8: {}", path.display()));
+        return String::from_utf8(raw[3..].to_vec()).with_context(|| {
+            format!(
+                "Unable to decode VBA source file as UTF-8: {}",
+                path.display()
+            )
+        });
     }
 
     if let Ok(value) = String::from_utf8(raw.clone()) {
@@ -468,7 +476,10 @@ fn excel_path_string(path: &Path) -> Result<String> {
     let text = path
         .to_str()
         .with_context(|| format!("Path is not valid UTF-8: {}", path.display()))?;
-    Ok(text.strip_prefix(VERBATIM_PREFIX).unwrap_or(text).to_string())
+    Ok(text
+        .strip_prefix(VERBATIM_PREFIX)
+        .unwrap_or(text)
+        .to_string())
 }
 
 /// Builds a comparable key for a workbook path.
@@ -479,7 +490,9 @@ fn excel_path_string(path: &Path) -> Result<String> {
 fn normalize_path_key(path: &Path) -> String {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let text = canonical.to_string_lossy();
-    text.strip_prefix(VERBATIM_PREFIX).unwrap_or(&text).to_lowercase()
+    text.strip_prefix(VERBATIM_PREFIX)
+        .unwrap_or(&text)
+        .to_lowercase()
 }
 
 #[cfg(test)]

@@ -14,13 +14,14 @@ use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use umya_spreadsheet::helper::date::excel_to_date_time_object;
 use umya_spreadsheet::reader::xlsx;
-use umya_spreadsheet::structs::{Cell, CellRawValue, Table, Worksheet};
 use umya_spreadsheet::structs::EnumTrait;
+use umya_spreadsheet::structs::{Cell, CellRawValue, Table, Worksheet};
 
 /// Characters Windows forbids in file names, plus control characters.
 static INVALID_FILENAME_CHARS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[<>:"/\\|?*\x00-\x1F]"#).expect("valid filename regex"));
-static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("valid whitespace regex"));
+static WHITESPACE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s+").expect("valid whitespace regex"));
 static SHEET_RANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"'(?P<quoted>[^']+)'!(?P<cells>\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)|(?P<notquoted>[^'!,][^!,:]*)!(?P<plaincells>\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)",
@@ -61,8 +62,10 @@ const SECONDS_PER_DAY: f64 = 86_400.0;
 
 #[derive(Parser)]
 #[command(
-    name = "excel-vba-export-rs",
-    about = "Experimental Rust version of the Excel snapshot exporter."
+    name = "excel-vba-export",
+    version,
+    about = "Export an Excel workbook into diff-friendly files: VBA, Power Query, \
+             defined names, sheet tables, and populated non-table cells."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -142,9 +145,9 @@ struct FreeCell {
     value: Value,
 }
 
+/// Field order is part of the snapshot format — changing it rewrites every
+/// `defined_names/data.json` in every committed snapshot.
 #[derive(Serialize)]
-/// Field order matters: it is the order the Python exporter writes, so the two
-/// snapshots stay byte-comparable.
 struct DefinedNameEntry {
     name: String,
     scope: String,
@@ -201,7 +204,11 @@ fn run() -> Result<()> {
             let workbook = absolute_path(&workbook)?;
             let input = absolute_path(&input)?;
             excel::import_vba_project(&workbook, &input)?;
-            println!("Imported VBA components from {} into {}", input.display(), workbook.display());
+            println!(
+                "Imported VBA components from {} into {}",
+                input.display(),
+                workbook.display()
+            );
         }
     }
 
@@ -215,8 +222,7 @@ fn run() -> Result<()> {
 /// against its own working directory, so `--output .\snapshot` would otherwise
 /// scatter exported VBA files somewhere else entirely.
 pub(crate) fn absolute_path(path: &Path) -> Result<PathBuf> {
-    std::path::absolute(path)
-        .with_context(|| format!("Failed to resolve path: {}", path.display()))
+    std::path::absolute(path).with_context(|| format!("Failed to resolve path: {}", path.display()))
 }
 
 fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
@@ -226,8 +232,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
 
     recreate_directory(output_dir)?;
 
-    let mut workbook =
-        xlsx::read(workbook_path).with_context(|| format!("Failed to read {}", workbook_path.display()))?;
+    let mut workbook = xlsx::read(workbook_path)
+        .with_context(|| format!("Failed to read {}", workbook_path.display()))?;
     workbook.read_sheet_collection();
 
     // Read the package itself for what umya cannot report; see the `package` module.
@@ -313,7 +319,10 @@ fn recreate_directory(path: &Path) -> Result<()> {
 
 /// Defined names come straight from `xl/workbook.xml` rather than from umya, which
 /// drops most of their attributes and rewrites the formula.
-fn export_defined_names(sheet_names: &[String], parts: &package::WorkbookParts) -> Vec<DefinedNameEntry> {
+fn export_defined_names(
+    sheet_names: &[String],
+    parts: &package::WorkbookParts,
+) -> Vec<DefinedNameEntry> {
     let mut entries: Vec<DefinedNameEntry> = parts
         .defined_names
         .iter()
@@ -449,7 +458,10 @@ fn export_sheet_tables(
     let mut tables: Vec<&Table> = sheet.get_tables().iter().collect();
     tables.sort_by_key(|table| table.get_name().to_lowercase());
 
-    let table_names: Vec<String> = tables.iter().map(|table| table.get_name().to_string()).collect();
+    let table_names: Vec<String> = tables
+        .iter()
+        .map(|table| table.get_name().to_string())
+        .collect();
     let table_directories = build_unique_names(&table_names);
 
     let mut payload = Map::new();
@@ -464,8 +476,14 @@ fn export_sheet_tables(
         let table_folder_name = table_directories
             .get(&table_name)
             .context("Missing unique table directory")?;
-        let table_value =
-            serialize_table(sheet, sheet_dir, table, table_folder_name, rect, empty_strings)?;
+        let table_value = serialize_table(
+            sheet,
+            sheet_dir,
+            table,
+            table_folder_name,
+            rect,
+            empty_strings,
+        )?;
 
         payload.insert(table_name.clone(), table_value);
         manifest_tables.push(SheetTableManifest {
@@ -474,7 +492,11 @@ fn export_sheet_tables(
         });
     }
 
-    Ok(SheetTables { payload, areas, manifest: manifest_tables })
+    Ok(SheetTables {
+        payload,
+        areas,
+        manifest: manifest_tables,
+    })
 }
 
 fn serialize_table(
@@ -590,7 +612,10 @@ fn export_sheet_free_cells(
     for cell in sheet.get_cell_collection_sorted() {
         let row = *cell.get_coordinate().get_row_num();
         let column = *cell.get_coordinate().get_col_num();
-        if excluded_ranges.iter().any(|rect| rect.contains(row, column)) {
+        if excluded_ranges
+            .iter()
+            .any(|rect| rect.contains(row, column))
+        {
             continue;
         }
 
@@ -604,7 +629,10 @@ fn export_sheet_free_cells(
             normalize_cell_value(cell)
         };
 
-        exported.push(FreeCell { cell: coordinate, value });
+        exported.push(FreeCell {
+            cell: coordinate,
+            value,
+        });
     }
 
     exported
@@ -646,7 +674,12 @@ fn sheet_bounds(sheet: &Worksheet) -> Rect {
         let column = *cell.get_coordinate().get_col_num();
 
         bounds = Some(match bounds {
-            None => Rect { min_col: column, min_row: row, max_col: column, max_row: row },
+            None => Rect {
+                min_col: column,
+                min_row: row,
+                max_col: column,
+                max_row: row,
+            },
             Some(current) => Rect {
                 min_col: current.min_col.min(column),
                 min_row: current.min_row.min(row),
@@ -656,7 +689,12 @@ fn sheet_bounds(sheet: &Worksheet) -> Rect {
         });
     }
 
-    bounds.unwrap_or(Rect { min_col: 1, min_row: 1, max_col: 1, max_row: 1 })
+    bounds.unwrap_or(Rect {
+        min_col: 1,
+        min_row: 1,
+        max_col: 1,
+        max_row: 1,
+    })
 }
 
 fn normalize_cell_value(cell: &Cell) -> Value {
@@ -811,8 +849,6 @@ fn json_number(number: f64) -> Value {
 fn cell_value_is_empty(cell: &Cell) -> bool {
     !cell.is_formula() && matches!(cell.get_raw_value(), CellRawValue::Empty)
 }
-
-
 
 /// Classifies a defined name the way openpyxl's `DefinedName.type` does, by the
 /// kind of the formula's first token.

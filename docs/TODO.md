@@ -81,9 +81,6 @@ before it is written into the snapshot:
 2. Walk the form's control records per **MS-OFORMS** and zero the alignment
    padding that follows every length-prefixed string.
 
-Put it in the Rust side (`rust_cli/src/`) and mirror it in `main.py`, since both
-exporters must keep producing identical snapshots.
-
 The caveat that makes this medium rather than small effort: the investigation
 above located the padding by *diffing two exports*, which is a lab technique, not
 an algorithm. A shippable version has to find string boundaries from the format
@@ -91,13 +88,14 @@ itself.
 
 ### Acceptance criteria
 
-- Exporting the same unmodified workbook twice yields byte-identical `.frx`, so
-  `diff -r` between two snapshots is empty **without** the `-x "*.frx"` exclusion
-  that both `README.md` and `CLAUDE.md` currently require.
+- Exporting the same unmodified workbook twice yields byte-identical `.frx`, so two
+  snapshots compare equal **without** the `-x "*.frx"` exclusion that `README.md` and
+  `CLAUDE.md` currently document.
 - `import-vba` from a normalized snapshot still restores every UserForm: same
   component count, forms present, form code unchanged.
-- Python and Rust snapshots stay byte-identical to each other.
 - A round-trip export → import → export leaves `.frx` unchanged.
+- Once this lands, `tests/fixture.xlsm` can gain a UserForm and the golden test will
+  cover forms too — right now it deliberately has none.
 
 ### References
 

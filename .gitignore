@@ -1,17 +1,10 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-
-# Virtual environments
-.venv
-/.idea/
-/temp/
-/.agentbridge/tool-stats.db
-
 # Rust build outputs
-/rust_cli/target/
+/target/
+
+# Local scratch space for workbooks that must not be published
+/temp/
+
+# Editors and tooling
+/.idea/
+/.agentbridge/tool-stats.db
 /.agent-work/

@@ -50,7 +50,10 @@ pub struct WorkbookParts {
 
 impl WorkbookParts {
     pub fn pivot_ranges_for(&self, sheet_name: &str) -> Vec<String> {
-        self.pivot_ranges.get(sheet_name).cloned().unwrap_or_default()
+        self.pivot_ranges
+            .get(sheet_name)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -64,8 +67,8 @@ pub fn read(workbook_path: &Path) -> Result<WorkbookParts> {
         read_relationships(&mut archive, "xl/_rels/workbook.xml.rels")?
             .into_iter()
             .collect();
-    let workbook_xml = read_entry(&mut archive, "xl/workbook.xml")?
-        .context("Package has no xl/workbook.xml")?;
+    let workbook_xml =
+        read_entry(&mut archive, "xl/workbook.xml")?.context("Package has no xl/workbook.xml")?;
     let index = parse_workbook(&workbook_xml)?;
 
     let empty_shared_strings = match read_entry(&mut archive, "xl/sharedStrings.xml")? {
@@ -120,10 +123,7 @@ fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Option<Strin
 ///
 /// Order matters: openpyxl lists a sheet's pivot tables in the order its
 /// relationships appear, so keeping it is what makes the two snapshots agree.
-fn read_relationships(
-    archive: &mut ZipArchive<File>,
-    name: &str,
-) -> Result<Vec<(String, String)>> {
+fn read_relationships(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<(String, String)>> {
     let Some(xml) = read_entry(archive, name)? else {
         return Ok(Vec::new());
     };
@@ -194,7 +194,10 @@ fn parse_workbook(xml: &str) -> Result<WorkbookIndex> {
         }
     }
 
-    Ok(WorkbookIndex { sheets, defined_names })
+    Ok(WorkbookIndex {
+        sheets,
+        defined_names,
+    })
 }
 
 fn push_sheet(
@@ -215,8 +218,7 @@ fn push_sheet(
 fn parse_defined_name(element: &quick_xml::events::BytesStart) -> Result<RawDefinedName> {
     Ok(RawDefinedName {
         name: attribute(element, b"name")?.unwrap_or_default(),
-        local_sheet_id: attribute(element, b"localSheetId")?
-            .and_then(|value| value.parse().ok()),
+        local_sheet_id: attribute(element, b"localSheetId")?.and_then(|value| value.parse().ok()),
         formula: String::new(),
         comment: attribute(element, b"comment")?,
         description: attribute(element, b"description")?,
@@ -266,7 +268,10 @@ fn parse_empty_shared_strings(xml: &str) -> Result<HashSet<usize>> {
 }
 
 /// Coordinates of the cells on one sheet that point at an empty shared string.
-fn parse_empty_string_cells(xml: &str, empty_shared_strings: &HashSet<usize>) -> Result<HashSet<String>> {
+fn parse_empty_string_cells(
+    xml: &str,
+    empty_shared_strings: &HashSet<usize>,
+) -> Result<HashSet<String>> {
     let mut cells = HashSet::new();
     let mut reader = Reader::from_str(xml);
     let mut coordinate = String::new();
@@ -275,17 +280,14 @@ fn parse_empty_string_cells(xml: &str, empty_shared_strings: &HashSet<usize>) ->
 
     loop {
         match reader.read_event()? {
-            Event::Start(element) | Event::Empty(element) => {
-                match element.local_name().as_ref() {
-                    b"c" => {
-                        coordinate = attribute(&element, b"r")?.unwrap_or_default();
-                        is_shared_string =
-                            attribute(&element, b"t")?.as_deref() == Some("s");
-                    }
-                    b"v" => in_value = true,
-                    _ => {}
+            Event::Start(element) | Event::Empty(element) => match element.local_name().as_ref() {
+                b"c" => {
+                    coordinate = attribute(&element, b"r")?.unwrap_or_default();
+                    is_shared_string = attribute(&element, b"t")?.as_deref() == Some("s");
                 }
-            }
+                b"v" => in_value = true,
+                _ => {}
+            },
             Event::Text(text) if in_value && is_shared_string => {
                 if let Ok(index) = text.unescape()?.trim().parse::<usize>()
                     && empty_shared_strings.contains(&index)
@@ -442,6 +444,9 @@ mod tests {
             resolve_target("xl/worksheets", "../pivotTables/pivotTable1.xml"),
             "xl/pivotTables/pivotTable1.xml"
         );
-        assert_eq!(resolve_target("xl", "/xl/workbook.xml"), "xl/xl/workbook.xml");
+        assert_eq!(
+            resolve_target("xl", "/xl/workbook.xml"),
+            "xl/xl/workbook.xml"
+        );
     }
 }
