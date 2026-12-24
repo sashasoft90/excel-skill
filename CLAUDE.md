@@ -11,7 +11,12 @@ A single Rust binary, `excel-skill-cli`, with the crate at the repository root
 removed once the two produced byte-identical snapshots and that output was frozen as
 the golden test. Git history before that point contains `main.py` and `rust_cli/`.
 
-The project is Windows-only: it requires Microsoft Excel installed and **Trust access to the VBA project object model** enabled in Excel's Trust Center for anything touching VBA.
+`export` runs on Windows and Linux, `import-vba` on Windows only. On Windows the tool
+drives Microsoft Excel and needs **Trust access to the VBA project object model** enabled
+in Excel's Trust Center for anything touching VBA. On Linux there is no Excel: VBA and
+Power Query are read from the workbook file. **Both must write the same snapshot**, so a
+change of machine makes no diff; `tests/golden.rs` compares against the same
+`tests/expected` on both.
 
 `skills/excel-cli/SKILL.md` is a shipped artifact, not documentation about this
 repository: it is the skill *users* install so their agent can drive the CLI against
@@ -35,7 +40,7 @@ A `Taskfile.yml` exists — prefer `task` over raw commands.
 
 ```powershell
 task build
-task test         # unit tests plus the golden snapshot comparison (needs Excel)
+task test         # unit tests plus the golden snapshot comparison (on Windows needs Excel)
 task test-unit    # only the fast unit tests, no Excel
 task lint         # cargo fmt --check and clippy
 task export WORKBOOK=.\MyWorkbook.xlsm OUTPUT=.\snapshot
@@ -43,7 +48,7 @@ task import-vba WORKBOOK=.\MyWorkbook.xlsm INPUT=.\snapshot
 task accept-snapshot   # regenerate tests\expected after an intended format change
 ```
 
-Single test by name: `cargo test strips_vba_export_headers`.
+Single test by name: `cargo test every_line_ends_with_crlf`.
 
 ### Testing strategy
 
@@ -56,7 +61,11 @@ Two layers, and the split matters:
   the whole snapshot byte for byte against `tests/expected`. This is the test that
   catches actual regressions; every bug this exporter has had (path handling, lost
   defined names, sheet metadata, cell typing, line endings, ordering) shows up only
-  in the finished snapshot, not in a helper. It needs Excel and takes a few seconds.
+  in the finished snapshot, not in a helper. On Windows it needs Excel and takes a few
+  seconds; on Linux it needs nothing.
+- **`tests/without_excel.rs`** (not on Windows) runs the binary on workbooks made in the
+  test: forms, locked and damaged projects, other code pages, several queries.
+- **`tests/install.sh`** runs `install.sh` against a local fake release.
 
 The fixture has no UserForms on purpose: Excel writes `.frx` resources
 non-reproducibly, so a fixture with forms could not be compared byte for byte.
@@ -87,31 +96,38 @@ widening what the README claims.
 ## Releasing
 
 Distribution is GitHub Releases only — no package manager. `.github/workflows/release.yml`
-runs on a `v*` tag and publishes the binary, a `.zip` that also carries `skills\`,
-`install.ps1`, and `SHA256SUMS`.
+runs on a `v*` tag and publishes the Windows binary and `.zip`, the static Linux binary
+(musl) and `.tar.gz`, `install.ps1`, `install.sh`, and one `SHA256SUMS` over all of them.
+The asset names are fixed: both installers fetch by name from `releases/latest`.
 
 Steps for a release:
 
-1. Bump `version` in `Cargo.toml`.
+1. Bump `version` in `Cargo.toml`. A candidate has its own, `1.1.0-rc.1`; the release is a
+   commit that sets `1.1.0`. The workflow stops when tag and version differ.
 2. **Regenerate the golden snapshot** — `task accept-snapshot`. The version string
    lands in `workbook.json` as `generated_by`, so a bump makes `tests/golden.rs` fail
    until the snapshot is refreshed. The diff should be exactly that one line; if it is
    not, something else changed and needs review.
-3. Commit, tag `vX.Y.Z`, push the tag.
+3. Commit, tag `vX.Y.Z`, push the tag. A tag with a hyphen (`v1.1.0-rc.1`) becomes a
+   GitHub pre-release: people can try its assets, the installers keep serving the last
+   full release.
 
-Two things the workflow deliberately does:
+Things the workflow deliberately does:
 
-- **The binary is built once** and every asset reuses that same file. Rust builds are
+- **Each binary is built once** and every asset reuses that same file. Rust builds are
   not reproducible, so rebuilding would change the checksum and break anything that
   pinned it.
-- **Hashing goes through .NET**, not `Get-FileHash`. That cmdlet lives in a module and
-  a restricted PowerShell can be missing it — `install.ps1` hits the same constraint on
-  client machines, so both sides compute checksums the same way.
+- **It runs the whole CI first**: `ci.yml` is called as a job, and nothing is published
+  when it is red.
+- **A last job publishes**, after both builds succeeded, because only there are all files
+  present for `SHA256SUMS`. `install.ps1` hashes through .NET, not `Get-FileHash`: that
+  cmdlet lives in a module and a restricted PowerShell can be missing it.
 
-CI (`ci.yml`) runs fmt, clippy and **only the unit tests**: GitHub's runners have no
-Office, so `tests/golden.rs` cannot run there. It has to be run on a machine with Excel
-before tagging.
+CI (`ci.yml`) runs everything on Linux, the golden test included, but on Windows **only
+fmt, clippy and the unit tests**: GitHub's runners have no Office. The COM side of
+`tests/golden.rs` has to be run on a machine with Excel before tagging.
 
+`install.sh` is POSIX `sh`, not bash; `shellcheck` runs in CI.
 `install.ps1` must stay **pure ASCII**. Windows PowerShell 5.1 reads a `.ps1` without a
 BOM as ANSI, so a stray em dash decodes to garbage and breaks string parsing — with
 cascading syntax errors that point nowhere near the real line.
@@ -128,10 +144,15 @@ which of the three a field comes from tells you where to look when it is wrong:
 2. **The xlsx package itself** (`src/package.rs`) — what umya does not expose:
    the full attribute set of defined names, pivot table ranges, and which cells hold
    an empty string. Reads the zip and its XML directly.
-3. **Excel COM automation** (`src/excel.rs` over `src/com.rs`) — VBA components and
-   Power Query, which are not in the file's XML at all. `com.rs` implements
-   late-bound `IDispatch` by hand (`get_property` / `put_property` /
-   `call_method` / `call_method_with_args` / `call_get`).
+3. **VBA components and Power Query**, which are not in the file's XML in a readable
+   form. Two implementations, chosen at compile time:
+   - Windows: **Excel COM automation** (`src/excel.rs` over `src/com.rs`). `com.rs`
+     implements late-bound `IDispatch` by hand (`get_property` / `put_property` /
+     `call_method` / `call_method_with_args` / `call_get`).
+   - elsewhere: **the file** (`src/workbook_file.rs`) — `src/ovba.rs` reads
+     `vbaProject.bin` (MS-OVBA), `src/mashup.rs` the `DataMashup` part (MS-QDEFF). Both
+     are compiled for unit tests on Windows as well.
+   - `src/components.rs` holds what both write into the manifest.
 
 `workbook.json` is the manifest tying the phases together: worksheet list plus the
 exported `vba_components` and `power_queries` entries. `import-vba` reads that
@@ -152,7 +173,7 @@ snapshot\
     <TableName>\<Column>.txt  # one calculated-column formula per file
 ```
 
-The output directory is **recreated on every run** (`recreate_directory`) — that is deliberate, so items deleted in Excel disappear from Git too. Don't change it to a merge/update strategy.
+The output directory is **replaced as a whole on every run** — that is deliberate, so items deleted in Excel disappear from Git too. `src/snapshot_dir.rs` writes the new one beside the old one and swaps them only when it is complete; nothing else may delete or write into the output directory. Don't change it to a merge/update strategy.
 
 ### VBA import semantics
 
@@ -163,6 +184,21 @@ The output directory is **recreated on every run** (`recreate_directory`) — th
 - If the target workbook is already open in Excel, the import goes into that live instance and leaves it running; otherwise a private Excel instance is created, the file opened read-write, saved, and closed.
 - Finding that live workbook goes through the **Running Object Table**, not `GetActiveObject`. Excel registers every open workbook in the ROT under its full path, so enumerating it finds the workbook whichever instance holds it. `GetActiveObject` returns whichever instance registered first, so with several Excel processes — easily caused by a stray hidden one from crashed automation — it misses the workbook and the import silently falls back to the copy on disk. Do not "simplify" this back.
 - Either way the import calls `Workbook.Save`, so importing into an open workbook also commits whatever unsaved edits the user had in it.
+
+### Reading VBA without Excel
+
+What `workbook_file.rs` cannot reproduce it refuses or reports on stderr:
+
+- **UserForms** get no file and no manifest entry. `import-vba` removes the old form
+  before it imports the new one, so a `.frm` without a valid `.frx` destroys the form.
+  Never write one to make the snapshot look complete. An existing snapshot with form
+  files is not replaced.
+- **A locked project is an error**, although the source is readable in the file: Excel
+  refuses it on Windows, and the lock is somebody's decision.
+- **`VB_Base`, `VB_TemplateDerived` and `VB_Customizable`** are in the file, but
+  `VBComponent.Export` leaves them out, so the reader does too.
+- **Source stays bytes in the project's code page.** That is what Excel writes and what it
+  expects on import; do not convert it to UTF-8. The import accepts UTF-8 as well.
 
 ## Traps
 
@@ -213,6 +249,12 @@ different bytes for UserForm resources on every run; two consecutive runs of the
 timestamp plus unzeroed string padding — investigated in full in `docs/TODO.md`,
 including what has already been ruled out. Read that before touching `.frx`.
 
+**Excel writes macro files with CRLF, `tests/expected` has LF.** Git normalized them on
+commit, so the repository never shows it. The Linux export writes LF, equal to what is
+committed. Excel needs CRLF on import — with LF alone a class arrives as an ordinary
+module — and reads UTF-8 as ANSI, so `src/import_file.rs` hands it a temporary copy. Never pass a snapshot file to
+`VBComponents.Import` directly.
+
 **Importing VBA reorders `VBComponents`.** Non-document components are removed
 and re-imported, so they land at the end and `workbook.json`'s
 `vba_components` order churns after every `import-vba`. Nothing is lost.
@@ -232,5 +274,5 @@ formulas via `FormulaR1C1`.
 - Table calculated-column formulas live in separate `.txt` files referenced from `tables.json`; non-formula cells inside such a column are recorded under `overrides`.
 - Table column values are positional: a blank inside the data is `null`, and only the trailing run of blanks is dropped. Never compact them — that silently shifts every later value onto the wrong row.
 - Any change to the output changes `tests/expected`. Regenerate it deliberately with `task accept-snapshot` and read the diff; never edit files under `tests/expected` by hand.
-- Use Windows-style paths in commands, docs, and examples.
+- Use Windows-style paths in commands, docs, and examples, except where they are about Linux.
 - Python: `>=3.13` (`.python-version` pins 3.14), always via `uv`. Rust: edition 2024.

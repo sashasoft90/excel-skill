@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "generated_by": "excel-skill-cli 1.0.1",
+  "generated_by": "excel-skill-cli 1.1.0",
   "workbook": "fixture.xlsm",
   "worksheets": [
     {

@@ -8,7 +8,7 @@ description: |
   (3) the user wants to read, review or edit VBA macros as files in the repository
   and push them back into the workbook, (4) a `.xlsm` shows up as an unreviewable
   binary diff, (5) the user asks to inspect a workbook's tables, defined names,
-  pivot ranges or Power Query without opening Excel. Covers the export/import
+  pivot ranges or Power Query without opening Excel, on Windows or Linux. Covers the export/import
   commands, the crucial one-way rule (only VBA imports back), how values are encoded
   in the snapshot, and which diffs are meaningless noise.
 ---
@@ -29,8 +29,8 @@ commands or a snapshot format the installed tool no longer has — refresh it an
 new session:
 
 ```powershell
-excel-skill-cli skill            # into .\.claude\skills of this project
-excel-skill-cli skill --global   # into %USERPROFILE%\.claude\skills
+excel-skill-cli skill            # into .claude/skills of this project
+excel-skill-cli skill --global   # into .claude/skills of the home directory
 ```
 
 Re-running replaces the previous copy and removes any earlier-named one.
@@ -39,12 +39,54 @@ Re-running replaces the previous copy and removes any earlier-named one.
 
 `excel-skill-cli export` turns a workbook into a folder of text files that diff
 cleanly. `excel-skill-cli import-vba` writes VBA source from such a folder back into
-a workbook. Windows only, and Excel must be installed.
+a workbook.
 
 ```powershell
 excel-skill-cli export .\MyWorkbook.xlsm --output .\excel_snapshot
 excel-skill-cli import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
 ```
+
+| | Windows with Excel | Linux |
+|---|---|---|
+| `export` | everything | everything except UserForms |
+| `import-vba` | yes | no: stops with an error, changes nothing |
+
+Paths here are written the Windows way; on Linux use `/`.
+
+## Working on Linux
+
+Edit the text files on Linux, import on Windows:
+
+1. Edit `macros/<Module>.bas` or `.cls` in the snapshot.
+2. Commit and push.
+3. Ask the user to pull on a Windows machine with Excel and to run `import-vba` there.
+   Say plainly that the workbook is unchanged until that has happened.
+
+Do not run `export` between steps 1 and 3: it recreates the folder from the workbook and
+the edits are gone.
+
+Rules for the edited files:
+
+- **A new module needs its entry in `workbook.json`**, or `import-vba` ignores it. Add to
+  `vba_components`, with `type` `standard_module` for `.bas` or `class_module` for `.cls`:
+
+  ```json
+  { "name": "Module2", "type": "standard_module", "path": "macros/Module2.bas" }
+  ```
+
+  The file starts like its neighbours: `Attribute VB_Name = "Module2"`, for a class also
+  the `VERSION 1.0 CLASS` block. A `document_module` cannot be added this way, it belongs
+  to a sheet that exists.
+- **Encoding:** the export writes the code page of the workbook, Windows-1252 for Western
+  European ones. Saving as UTF-8 is fine there: `import-vba` converts it. A character that
+  Windows-1252 does not have, such as `→` or an emoji, is an error in a module, class or
+  form and may be lost in `ThisWorkbook` or a sheet module, so do not add one. For
+  another code page (Cyrillic, Greek, Japanese) keep the encoding of the file.
+- **Line endings do not matter.** `import-vba` gives Excel CRLF in any case.
+- **Forms are missing in a snapshot from Linux**; the export names them on stderr. Never
+  write a `.frm` by hand or add a form to `workbook.json`: without its `.frx` the import
+  fails after the old form was removed. If the snapshot has `.frm`/`.frx` files from
+  Windows, the export refuses to replace it: export into another folder to look at it.
 
 ## The one-way rule — read this before editing anything
 
@@ -57,7 +99,7 @@ only:
 | `power_query\*.pq` | No |
 | `worksheets\*\data.json` `tables.json` `sheet.json` | No |
 | `defined_names\data.json` | No |
-| `workbook.json` | No — it is the manifest |
+| `workbook.json` | No — it is the manifest; it lists which files `import-vba` reads |
 
 So a request like "change this value in the workbook" is **not** done by editing
 `data.json`. Editing it silently accomplishes nothing, and the next export throws
@@ -67,7 +109,8 @@ only to *find* what needs changing.
 Two more consequences:
 
 - `export` recreates the output folder from scratch every run. Never keep anything
-  of your own in it.
+  of your own in it. A folder that contains the workbook, or that has content but no
+  `workbook.json`, is refused; a failed export leaves the old snapshot unchanged.
 - `export` reads the workbook **from disk**, so unsaved changes in an open Excel are
   not captured. Ask the user to save first.
 
@@ -139,6 +182,10 @@ then `import-vba`. Only VBA is restored; sheet contents are not.
 - *"Unable to access the VBA project…"* — Excel's Trust Center setting **Trust
   access to the VBA project object model** is off. It must be enabled by the user;
   it cannot be set from the CLI.
+- *"import-vba works only on Windows…"* — this is not Windows. Nothing was changed; the
+  import has to be run on a machine with Excel.
+- *"the project is protected with a password"* / *"is encrypted with a password"* (Linux)
+  — the user has to remove the protection in Excel; there is no way around it here.
 - *"Snapshot manifest not found"* — the `--input` folder is not an export (no
   `workbook.json`).
 - *"property OleObjectBlob … invalid file reference"* on import — a `.frm` is
@@ -154,3 +201,5 @@ what the message is about rather than its exact wording.
   real `name`.
 - A workbook with no Power Query simply gets an empty `power_query\` folder.
 - The tool never modifies the workbook during `export`; it opens it read-only.
+- For a workbook without macros Excel on Windows exports empty modules it makes up for
+  the workbook and its sheets; on Linux `macros/` is empty. Not a change.

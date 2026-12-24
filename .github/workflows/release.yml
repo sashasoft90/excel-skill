@@ -5,13 +5,37 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
+# Each binary is built exactly once, in its own job, and every asset reuses that file. Rust
+# builds are not reproducible, so rebuilding would change the checksum and break anything
+# that pinned it. Nothing is published unless both systems built and the whole CI is green.
 jobs:
-  release:
+  # The version is in the binary and in every snapshot, so a candidate must not carry the
+  # version of the release.
+  version:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag and Cargo.toml agree
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+
+  check:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    needs: version
     runs-on: windows-latest
 
     steps:
@@ -25,9 +49,6 @@ jobs:
       - name: Verify the binary runs
         run: .\target\release\excel-skill-cli.exe --version
 
-      # The binary is built exactly once and every asset below reuses that same file.
-      # Rust builds are not reproducible, so rebuilding would change the checksum and
-      # break anything that pinned it.
       - name: Package
         shell: pwsh
         run: |
@@ -53,30 +74,84 @@ jobs:
           # breaking installs.
           Copy-Item install.ps1 dist\
 
-          # Hash via .NET rather than Get-FileHash, matching install.ps1 so both sides
-          # of the checksum are produced the same way. Collect every line before
-          # writing, so SHA256SUMS cannot hash itself as the pipeline streams.
-          $lines = Get-ChildItem dist -File | ForEach-Object {
-            $sha = [Security.Cryptography.SHA256]::Create()
-            $stream = [IO.File]::OpenRead($_.FullName)
-            try {
-              $hex = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower()
-            } finally {
-              $stream.Dispose()
-              $sha.Dispose()
-            }
-            "$hex  $($_.Name)"
-          }
-          Set-Content dist\SHA256SUMS -Value $lines -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist
+          if-no-files-found: error
 
-          Get-ChildItem dist | Format-Table Name, Length
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      # Static, so the binary does not depend on the glibc of the machine it runs on.
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Verify the binary works
+        run: |
+          "target/$CARGO_BUILD_TARGET/release/excel-skill-cli" \
+            export tests/fixture.xlsm --output snapshot
+          diff -r tests/expected snapshot
+
+      - name: Package
+        run: |
+          staging="excel-skill-cli-${GITHUB_REF_NAME#v}-$CARGO_BUILD_TARGET"
+          mkdir dist "$staging"
+          cp "target/$CARGO_BUILD_TARGET/release/excel-skill-cli" README.md LICENSE "$staging/"
+          # An archive keeps the executable bit; the bare binary is what install.sh gets.
+          tar -czf "dist/$staging.tar.gz" "$staging"
+          cp "$staging/excel-skill-cli" "dist/excel-skill-cli-$CARGO_BUILD_TARGET"
+          cp install.sh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: [check, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # One file over every asset, made here because only this job has them all. Both
+      # installers read it: "<hex>  <name>" per line.
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
 
       - name: Publish
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $assets = (Get-ChildItem dist -File).FullName
-          gh release create "${{ github.ref_name }}" $assets `
-            --title "${{ github.ref_name }}" `
+          # v1.1.0-rc.1 is a pre-release. GitHub never serves one as "latest", so both
+          # installers keep giving out the last full release.
+          case $GITHUB_REF_NAME in
+            *-*) kind=--prerelease ;;
+            *) kind=--latest ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* "$kind" \
+            --title "$GITHUB_REF_NAME" \
             --notes-file .github/release-notes.md

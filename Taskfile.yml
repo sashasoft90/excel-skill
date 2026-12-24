@@ -12,7 +12,7 @@ tasks:
       - cargo build --release
 
   test:
-    desc: Run every test, including the golden snapshot comparison (needs Excel)
+    desc: Run every test, including the golden snapshot comparison (on Windows needs Excel)
     cmds:
       - cargo test
 

@@ -1,6 +1,6 @@
 [package]
 name = "excel-skill-cli"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 description = "Put Excel workbooks under version control: export them to diff-friendly files and import VBA back."
 readme = "README.md"
@@ -18,12 +18,24 @@ serde = { version = "1.0.228", features = ["derive"] }
 # order matches the workbook instead of being sorted alphabetically.
 serde_json = { version = "1.0.149", features = ["preserve_order"] }
 umya-spreadsheet = "2.3.3"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Com_StructuredStorage", "Win32_UI_WindowsAndMessaging"] }
 # xlsx packages only ever use stored or deflated entries; the default feature set
 # drags in bzip2/xz/zstd and their C toolchain requirements for nothing.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+# VBA and Power Query without Excel. The unit tests use these on Windows too.
+[target.'cfg(not(windows))'.dependencies]
+base64 = "0.22"
+cfb = "0.17"
+
+[dev-dependencies]
+base64 = "0.22"
+cfb = "0.17"
+
+# Excel automation. Everything else reads the workbook file and works on any system.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Com_StructuredStorage", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
-# A CLI that shells out to Excel gains nothing from a slow LTO build, but the
-# smaller binary is worth it for a downloadable release artifact.
+# A CLI that waits for Excel or reads small files gains nothing from a slow LTO build,
+# but the smaller binary is worth it for a downloadable release artifact.
 strip = true

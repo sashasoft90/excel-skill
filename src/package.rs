@@ -105,6 +105,18 @@ pub fn read(workbook_path: &Path) -> Result<WorkbookParts> {
     Ok(parts)
 }
 
+/// Reads to the end and deducts the size from `remaining`, or refuses when that is not
+/// enough: a few kilobytes of zip can unpack to gigabytes.
+#[cfg(any(not(windows), test))]
+pub(crate) fn read_limited(source: impl Read, remaining: &mut u64) -> Result<Vec<u8>> {
+    let mut contents = Vec::new();
+    source.take(*remaining + 1).read_to_end(&mut contents)?;
+    *remaining = remaining
+        .checked_sub(contents.len() as u64)
+        .context("it is larger than any workbook needs")?;
+    Ok(contents)
+}
+
 /// Reads a zip entry, returning `None` when the package does not contain it.
 fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Option<String>> {
     let mut entry = match archive.by_name(name) {
@@ -367,7 +379,10 @@ fn resolve_target(base_directory: &str, target: &str) -> String {
     format!("{base_directory}/{target}")
 }
 
-fn attribute(element: &quick_xml::events::BytesStart, name: &[u8]) -> Result<Option<String>> {
+pub(crate) fn attribute(
+    element: &quick_xml::events::BytesStart,
+    name: &[u8],
+) -> Result<Option<String>> {
     for attribute in element.attributes() {
         let attribute = attribute?;
         if attribute.key.local_name().as_ref() == name {
@@ -387,7 +402,7 @@ fn flag(element: &quick_xml::events::BytesStart, name: &[u8]) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_empty_shared_strings, parse_workbook, resolve_target};
+    use super::{parse_empty_shared_strings, parse_workbook, read_limited, resolve_target};
 
     #[test]
     fn defined_names_keep_every_attribute() {
@@ -405,6 +420,18 @@ mod tests {
         assert_eq!(names[1].local_sheet_id, Some(2));
         assert_eq!(names[1].formula, "Data!$A$1");
         assert!(!names[1].hidden);
+    }
+
+    #[test]
+    fn reading_stops_at_the_limit() {
+        let mut remaining = 15;
+        assert_eq!(
+            read_limited(&[7u8; 10][..], &mut remaining).unwrap(),
+            [7; 10]
+        );
+        assert_eq!(remaining, 5);
+        assert!(read_limited(&[7u8; 10][..], &mut remaining).is_err());
+        assert!(read_limited(std::io::repeat(0), &mut remaining).is_err());
     }
 
     #[test]

@@ -16,16 +16,47 @@ into the workbook.
   - `tables.json` with table content and calculated-column formulas
   - `data.json` with populated non-table cells
 
-This targets `.xlsm` and `.xlsx` workbooks on Windows.
+This targets `.xlsm` and `.xlsx` workbooks.
+
+## What works where
+
+| | Windows with Excel | Linux |
+|---|---|---|
+| `export`: sheets, tables, names, pivot ranges | yes | yes |
+| `export`: VBA modules, classes, document modules | yes | yes, read from the file |
+| `export`: Power Query | yes | yes, read from the file |
+| `export`: UserForms | yes | **no** — reported on stderr |
+| `import-vba` | yes | **no** — stops with an error, changes nothing |
+| `skill` | yes | yes |
+
+Commit the snapshot from either system: for the same workbook both write the same
+content. [Exporting on Linux](#exporting-on-linux) lists the exceptions.
 
 ## Requirements
 
-- Windows
+On Windows:
+
 - Microsoft Excel
 - In Excel: enable **Trust access to the VBA project object model**
   (Trust Center → Macro Settings), needed for anything touching VBA
 
+On Linux: nothing but an x86_64 machine. The binary is static and runs on old
+distributions too.
+
 ## Install
+
+### Linux
+
+```sh
+curl -fsSL https://github.com/sashasoft90/excel-skill/releases/latest/download/install.sh | sh
+```
+
+The same command installs and updates. It puts one executable in `~/.local/bin` and
+verifies the download against the published SHA256; no root needed. Add options after
+`sh -s --`: `--skill` also installs the AI agent skill into the current project,
+`--dir <path>` installs somewhere else.
+
+### Windows
 
 ```powershell
 irm https://github.com/sashasoft90/excel-skill/releases/latest/download/install.ps1 | iex
@@ -51,7 +82,8 @@ PATH yourself.
 cargo build --release
 ```
 
-The result is `target\release\excel-skill-cli.exe`.
+The result is `target\release\excel-skill-cli.exe`, or `target/release/excel-skill-cli`
+on Linux.
 
 ## Usage
 
@@ -69,6 +101,47 @@ task import-vba WORKBOOK=.\MyWorkbook.xlsm INPUT=.\excel_snapshot
 
 After exporting, commit the snapshot folder and review workbook changes as ordinary
 file diffs.
+
+### Exporting on Linux
+
+There is no Excel to ask, so VBA and Power Query are read from the workbook file. What
+that means:
+
+- **UserForms are left out.** A form needs its binary `.frx`, which only Excel can write,
+  and a `.frm` without it breaks the form on import. The export names the forms it left
+  out. `import-vba` does not touch them, so the workbook keeps them. A snapshot from
+  Windows that holds the files of forms is not replaced: export into another folder.
+- **A project locked with a password is refused**, as it is on Windows. So are workbooks
+  that need a password to open, and damaged ones. The previous snapshot stays in place.
+- **A workbook without macros gets an empty `macros/`.** Excel on Windows invents an empty
+  module for the workbook and for each sheet of such a file, named in the language of the
+  installation; the file itself contains none.
+- **A very long name in a non-Latin script is refused.** Linux allows 255 bytes for a file
+  name, which is about 125 Cyrillic letters; Windows allows more. The error names the
+  column or query.
+- **Macro files are in the code page of the workbook**, not UTF-8 — on both systems. For
+  Western European text you may save them as UTF-8 too; otherwise keep the encoding.
+
+### Encoding and line endings of macro files
+
+Excel writes `.bas`, `.cls` and `.frm` in the code page of the workbook and with CRLF. The
+Linux export keeps the code page and writes LF, Git may change the line endings, and many
+editors save UTF-8. `import-vba` accepts all of it: when a file is not fit for Excel, it
+imports a temporary copy with CRLF and with UTF-8 converted to Windows-1252. The snapshot
+is not changed. All files are checked first, and an error names the module and leaves the
+workbook as it was:
+
+- Modules, classes and forms: a character that Windows-1252 does not have is an error.
+- `ThisWorkbook` and sheet modules: the code goes to Excel as Unicode and is not checked
+  for that. Excel keeps what the code page of the machine has.
+- UTF-16, and a form whose `.frx` is missing, are errors.
+
+One limit: a file counts as UTF-8 when all of it is valid UTF-8. A short text in a Thai,
+Chinese or Korean code page can be that by chance. `import-vba` names every file it
+converts; import such a module by hand.
+
+If Git shows whole macro files as changed after a change of machine, add `*.bas text`,
+`*.cls text`, `*.frm text` and `*.frx binary` to the `.gitattributes` of that repository.
 
 ### Importing into an open workbook
 
@@ -104,7 +177,14 @@ excel_snapshot\
 ## Notes
 
 - The exporter recreates the output folder on every run, so items deleted in Excel
-  disappear from Git too.
+  disappear from Git too. The new snapshot takes the place of the old one only when it
+  is complete, so a failed export changes nothing.
+- An export that is killed (Ctrl-C, power loss) leaves a folder `.xlsnap-…` beside the
+  snapshot. Git ignores it. An export names it at the end; delete it when no export is running.
+  If a snapshot is missing because of that, it is in that folder, and the message has the
+  command that brings it back.
+- An output folder that contains the workbook, or that has content but no `workbook.json`,
+  is refused, because replacing it would delete your files.
 - Table columns with calculated formulas are stored as separate `.txt` files;
   non-formula cells inside such a column are recorded as `overrides` in
   `tables.json`.
@@ -160,7 +240,10 @@ workbook changed when nothing did.
   moves re-imported components to the end of its collection. Nothing is lost.
 - **A library API.** This is a binary, not a crate to depend on. The Rust modules are
   internal and change freely.
-- **Anything without Windows and Excel.** There is no fallback mode.
+- **UserForms and `import-vba` without Windows and Excel.** See
+  [What works where](#what-works-where).
+- **An identical `macros/` for a workbook without macros.** Excel makes up modules that
+  the file does not contain; see [Exporting on Linux](#exporting-on-linux).
 
 ## Using it with an AI coding agent
 
@@ -172,8 +255,8 @@ are easy to get wrong — above all that **only `macros\` is imported back**, so
 The binary carries the skill and writes it out itself:
 
 ```powershell
-excel-skill-cli skill            # into .\.claude\skills of this project
-excel-skill-cli skill --global   # into %USERPROFILE%\.claude\skills, for every project
+excel-skill-cli skill            # into .claude/skills of this project
+excel-skill-cli skill --global   # into .claude/skills of your home directory, for every project
 excel-skill-cli skill --print    # to stdout, to inspect or pipe somewhere else
 ```
 
@@ -195,7 +278,7 @@ it is embedded at build time.
 ## Development
 
 ```powershell
-task test         # unit tests plus the golden snapshot comparison (needs Excel)
+task test         # unit tests plus the golden snapshot comparison (on Windows needs Excel)
 task test-unit    # only the fast unit tests, no Excel
 task lint         # cargo fmt --check and clippy
 ```

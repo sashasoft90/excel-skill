@@ -4,13 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs all of this before it publishes.
+  workflow_call:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    # Windows-only crate: it links against the Windows COM APIs.
+  windows:
     runs-on: windows-latest
 
     steps:
@@ -28,10 +32,48 @@ jobs:
       - name: Lints
         run: cargo clippy --all-targets -- -D warnings
 
-      # Only the unit tests. tests/golden.rs drives Excel through COM, and GitHub's
-      # runners have no Office installed — it has to be run on a machine that does.
+      # Only the unit tests. On Windows tests/golden.rs drives Excel through COM, and
+      # GitHub's runners have no Office installed — it has to be run on a machine that
+      # does.
       - name: Unit tests
         run: cargo test --bins
 
       - name: Build
         run: cargo build --release
+
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      # Everything, the golden snapshot included: no Excel is involved here.
+      - name: Tests
+        run: cargo test
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Installer
+        run: |
+          shellcheck install.sh tests/install.sh
+          sh tests/install.sh target/x86_64-unknown-linux-musl/release/excel-skill-cli
+
+      - name: Runs on an old distribution
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" centos:7 sh -euc '
+            /repo/target/x86_64-unknown-linux-musl/release/excel-skill-cli \
+              export /repo/tests/fixture.xlsm --output /tmp/snapshot
+            diff -r /repo/tests/expected /tmp/snapshot'

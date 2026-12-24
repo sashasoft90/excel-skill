@@ -1,7 +1,21 @@
+// Two readers for VBA and Power Query: Excel automation on Windows, the workbook file
+// elsewhere. The latter is compiled for tests on Windows too, so both systems check it.
+#[cfg(windows)]
 mod com;
+mod components;
+#[cfg(windows)]
 mod excel;
+#[cfg(any(windows, test))]
+mod import_file;
+#[cfg(any(not(windows), test))]
+mod mashup;
+#[cfg(any(not(windows), test))]
+mod ovba;
 mod package;
 mod skill;
+mod snapshot_dir;
+#[cfg(not(windows))]
+mod workbook_file;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -13,10 +27,11 @@ use clap::{Parser, Subcommand};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
+use snapshot_dir::SnapshotDir;
 use umya_spreadsheet::helper::date::excel_to_date_time_object;
 use umya_spreadsheet::reader::xlsx;
 use umya_spreadsheet::structs::EnumTrait;
-use umya_spreadsheet::structs::{Cell, CellRawValue, Table, Worksheet};
+use umya_spreadsheet::structs::{Cell, CellRawValue, Spreadsheet, Table, Worksheet};
 
 /// Characters Windows forbids in file names, plus control characters.
 static INVALID_FILENAME_CHARS: LazyLock<Regex> =
@@ -86,9 +101,10 @@ struct Cli {
 enum Commands {
     /// Export a workbook into a folder of diff-friendly files.
     ///
-    /// The output folder is recreated from scratch on every run, so items deleted in
+    /// The output folder is replaced as a whole on every run, so items deleted in
     /// Excel disappear from Git too — keep nothing of your own in it. The workbook is
-    /// read from disk and opened read-only, so save it in Excel first.
+    /// read from disk and never modified, so save it in Excel first. On Windows this needs
+    /// Microsoft Excel; elsewhere everything is read from the file, without UserForms.
     Export {
         /// The .xlsm or .xlsx workbook to export.
         workbook: PathBuf,
@@ -98,6 +114,8 @@ enum Commands {
     },
 
     /// Import VBA source from a snapshot back into a workbook.
+    ///
+    /// Works only on Windows with Microsoft Excel; elsewhere it stops with an error.
     ///
     /// Only VBA is imported: Power Query, sheet data, tables and defined names in a
     /// snapshot are export-only. The workbook does not need to be closed — if it is
@@ -116,10 +134,10 @@ enum Commands {
     /// The skill is carried inside this binary, so it always matches the installed
     /// version. Re-running replaces the previous copy, which is what keeps an update
     /// from leaving a stale skill behind. By default it goes into
-    /// `.\.claude\skills` of the current directory; agents pick it up on their next
+    /// `.claude/skills` of the current directory; agents pick it up on their next
     /// start, not while running.
     Skill {
-        /// Install for every project, under %USERPROFILE%\.claude\skills.
+        /// Install for every project, under .claude/skills in your home directory.
         #[arg(long, conflicts_with_all = ["dir", "print"])]
         global: bool,
 
@@ -256,7 +274,7 @@ fn run() -> Result<()> {
         Commands::ImportVba { workbook, input } => {
             let workbook = absolute_path(&workbook)?;
             let input = absolute_path(&input)?;
-            excel::import_vba_project(&workbook, &input)?;
+            import_vba_project(&workbook, &input)?;
             println!(
                 "Imported VBA components from {} into {}",
                 input.display(),
@@ -286,6 +304,19 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+use excel::import_vba_project;
+
+/// Writing a VBA project takes Excel; refuse before touching anything.
+#[cfg(not(windows))]
+fn import_vba_project(workbook_path: &Path, _input_dir: &Path) -> Result<()> {
+    bail!(
+        "import-vba works only on Windows with Microsoft Excel. {} was not changed. \
+         Commit the snapshot and run import-vba on a Windows machine.",
+        workbook_path.display()
+    )
+}
+
 /// Resolves a path against the current directory without requiring it to exist,
 /// the equivalent of Python's `Path.resolve()`.
 ///
@@ -301,16 +332,18 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         bail!("Workbook not found: {}", workbook_path.display());
     }
 
-    // Must happen before the directory is recreated — that destroys the evidence.
-    warn_on_format_change(output_dir);
-    recreate_directory(output_dir)?;
-
-    let mut workbook = xlsx::read(workbook_path)
-        .with_context(|| format!("Failed to read {}", workbook_path.display()))?;
-    workbook.read_sheet_collection();
-
+    let snapshot = SnapshotDir::create(workbook_path, output_dir)?;
+    #[cfg(not(windows))]
+    let sources = workbook_file::WorkbookSources::read(workbook_path)?;
+    #[cfg(not(windows))]
+    sources.refuse_to_drop_forms(output_dir)?;
+    let workbook = read_spreadsheet(workbook_path)?;
     // Read the package itself for what umya cannot report; see the `package` module.
     let parts = package::read(workbook_path)?;
+
+    // From here on everything goes into the new folder.
+    let previous_dir = output_dir;
+    let output_dir = snapshot.path();
 
     let sheet_names: Vec<String> = workbook
         .get_sheet_collection()
@@ -372,12 +405,38 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         });
     }
 
-    let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
-    manifest.vba_components = com_artifacts.vba_components;
-    manifest.power_queries = com_artifacts.power_queries;
+    #[cfg(windows)]
+    {
+        let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
+        manifest.vba_components = com_artifacts.vba_components;
+        manifest.power_queries = com_artifacts.power_queries;
+    }
+    #[cfg(not(windows))]
+    {
+        manifest.vba_components = sources.export_vba_components(output_dir)?;
+        manifest.power_queries = sources.export_power_queries(output_dir)?;
+    }
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
-    Ok(())
+    // Must happen before the old snapshot is replaced — that destroys the evidence.
+    warn_on_format_change(previous_dir);
+    snapshot.replace_previous()
+}
+
+/// umya panics on many kinds of damage instead of returning an error.
+fn read_spreadsheet(workbook_path: &Path) -> Result<Spreadsheet> {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(|| {
+        let mut workbook = xlsx::read(workbook_path)?;
+        workbook.read_sheet_collection();
+        anyhow::Ok(workbook)
+    });
+    std::panic::set_hook(hook);
+
+    result
+        .unwrap_or_else(|_| bail!("the workbook is damaged"))
+        .with_context(|| format!("Failed to read {}", workbook_path.display()))
 }
 
 /// Warns when the folder already holds a snapshot written in a different format.
@@ -405,18 +464,6 @@ fn warn_on_format_change(output_dir: &Path) {
              warning: the resulting diff is a one-time format change, not necessarily a change to the workbook."
         );
     }
-}
-
-fn recreate_directory(path: &Path) -> Result<()> {
-    if path.exists() {
-        if path.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
-        }
-    }
-    fs::create_dir_all(path)?;
-    Ok(())
 }
 
 /// Defined names come straight from `xl/workbook.xml` rather than from umya, which
@@ -628,7 +675,14 @@ fn serialize_table(
             let relative_formula_path = format!("{table_folder_name}/{file_name}");
             // Multi-line calculated formulas carry leading whitespace and CRLF.
             let formula_text = normalize_newlines(formula);
-            write_text(&sheet_dir.join(&relative_formula_path), formula_text.trim())?;
+            write_text(&sheet_dir.join(&relative_formula_path), formula_text.trim()).with_context(
+                || {
+                    format!(
+                        "Cannot write column '{column_name}' of table '{}'",
+                        table.get_name()
+                    )
+                },
+            )?;
             columns.insert(column_name.clone(), Value::String(relative_formula_path));
 
             let column_overrides =
