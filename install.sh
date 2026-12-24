@@ -80,7 +80,7 @@ main() {
     # Next to the target: the final rename is then atomic, and works while the old
     # binary is running.
     trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM
+    trap 'exit 1' HUP INT PIPE TERM
     staging=$(mktemp -d "$install_dir/.excel-skill-cli.XXXXXX") || fail "could not write to $install_dir"
 
     download "$base/SHA256SUMS" "$staging/SHA256SUMS"
