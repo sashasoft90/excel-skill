@@ -12,8 +12,7 @@ env:
 
 # Each binary is built exactly once, in its own job, and every asset reuses that file. Rust
 # builds are not reproducible, so rebuilding would change the checksum and break anything
-# that pinned it. Nothing is published unless both
-# systems built and the whole CI is green.
+# that pinned it. Nothing is published unless both systems built and the whole CI is green.
 jobs:
   check:
     uses: ./.github/workflows/ci.yml
@@ -128,6 +127,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          # v1.1.0-rc.1 is a pre-release. GitHub never serves one as "latest", so both
+          # installers keep giving out the last full release.
+          case $GITHUB_REF_NAME in
+            *-*) kind=--prerelease ;;
+            *) kind=--latest ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* "$kind" \
             --title "$GITHUB_REF_NAME" \
             --notes-file .github/release-notes.md

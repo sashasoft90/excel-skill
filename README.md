@@ -174,6 +174,10 @@ excel_snapshot\
 - The exporter recreates the output folder on every run, so items deleted in Excel
   disappear from Git too. The new snapshot takes the place of the old one only when it
   is complete, so a failed export changes nothing.
+- An export that is killed (Ctrl-C, power loss) leaves a folder `.xlsnap-…` beside the
+  snapshot. Git ignores it. The next export names it; delete it when no export is running.
+  If the snapshot itself is missing, it is in that folder, and the next export prints the
+  command that brings it back.
 - An output folder that contains the workbook, or that has content but no `workbook.json`,
   is refused, because replacing it would delete your files.
 - Table columns with calculated formulas are stored as separate `.txt` files;

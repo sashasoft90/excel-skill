@@ -423,9 +423,18 @@ fn text_that_import_would_misread_is_reported() {
 
 #[test]
 fn comments_between_queries_are_reported() {
-    let section = "section Section1; shared A = 1 /* kept */; // note\r\nshared B = 2;";
+    let section = "section Section1; shared A = 1 /* kept */;";
     let case = Case::with_parts("comments", &[(QUERY_PART, Some(data_mashup(section)))]);
-    assert!(case.export_ok().contains("comments between"));
+    assert_eq!(case.export_ok(), "");
+    for section in [
+        "// note\r\nsection Section1; shared A = 1 /* kept */;",
+        "section Section1; shared A = 1 /* kept */; // note\r\nshared B = 2;",
+        "section Section1; shared A = 1 /* kept */; [ X = 1 /* note */ ] shared B = 2;",
+        "section Section1; shared A = 1 /* kept */; // note",
+    ] {
+        let case = Case::with_parts("comments", &[(QUERY_PART, Some(data_mashup(section)))]);
+        assert!(case.export_ok().contains("comments outside"), "{section}");
+    }
     assert_eq!(
         fs::read_to_string(case.output.join("power_query/A.pq")).unwrap(),
         "1 /* kept */\n"

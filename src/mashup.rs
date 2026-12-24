@@ -16,7 +16,8 @@ use zip::ZipArchive;
 
 use crate::package::read_limited;
 
-const SECTION_LIMIT: u64 = 64 << 20;
+/// For the queries of all parts together.
+pub const QUERY_LIMIT: u64 = 256 << 20;
 const SECTION_PATH: &str = "Formulas/Section1.m";
 
 #[derive(Debug, PartialEq)]
@@ -26,8 +27,9 @@ pub struct Query {
     pub formula: String,
 }
 
-/// The queries in one custom XML part, or `None` when it is some other kind of part.
-pub fn read_custom_xml(part: &[u8]) -> Result<Option<Vec<Query>>> {
+/// The queries in one custom XML part, or `None` when it is some other kind of part. What
+/// they take is deducted from `remaining`.
+pub fn read_custom_xml(part: &[u8], remaining: &mut u64) -> Result<Option<Vec<Query>>> {
     // Excel writes this part as UTF-16; decoding honours a byte order mark.
     let encoding = match part {
         [b'<', 0, ..] => UTF_16LE,
@@ -51,7 +53,7 @@ pub fn read_custom_xml(part: &[u8]) -> Result<Option<Vec<Query>>> {
     let section = package
         .by_name(SECTION_PATH)
         .with_context(|| format!("no {SECTION_PATH}"))?;
-    let section = read_limited(section, SECTION_LIMIT).context("the queries are damaged")?;
+    let section = read_limited(section, remaining).context("the queries are damaged")?;
     let section = String::from_utf8(section).context("the queries are not valid UTF-8")?;
 
     parse_section(section.trim_start_matches('\u{FEFF}')).map(Some)
@@ -98,20 +100,18 @@ fn parse_section(document: &str) -> Result<Vec<Query>> {
 
     // `section Section1;`, optionally preceded by an attribute record.
     let header = scanner.until(b';')?.context("no section header")?;
-    ensure!(
-        header.split_whitespace().any(|word| word == "section"),
-        "no section header"
-    );
+    let mut header = Scanner { rest: header };
+    let mut skipped_comment = header.skip_attributes()?;
+    ensure!(header.rest.starts_with("section"), "no section header");
 
     let mut queries = Vec::new();
-    let mut skipped_comment = false;
     while let Some(member) = scanner.until(b';')? {
         queries.push(parse_member(member, &mut skipped_comment)?);
     }
     skipped_comment |= scanner.skip_blank()?;
     if skipped_comment {
         eprintln!(
-            "warning: comments between the Power Query queries belong to no query and are not in the snapshot."
+            "warning: comments outside the Power Query queries belong to no query and are not in the snapshot."
         );
     }
     ensure!(scanner.rest.is_empty(), "the last query is incomplete");
@@ -121,11 +121,7 @@ fn parse_section(document: &str) -> Result<Vec<Query>> {
 /// Parses `[ Description = "..." ] shared Name = expression`.
 fn parse_member(member: &str, skipped_comment: &mut bool) -> Result<Query> {
     let mut scanner = Scanner { rest: member };
-    *skipped_comment |= scanner.skip_blank()?;
-    if scanner.rest.starts_with('[') {
-        scanner.skip_record()?;
-        *skipped_comment |= scanner.skip_blank()?;
-    }
+    *skipped_comment |= scanner.skip_attributes()?;
     if let Some(rest) = scanner.rest.strip_prefix("shared")
         && rest.starts_with(|next: char| next.is_whitespace() || matches!(next, '#' | '/'))
     {
@@ -209,18 +205,29 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Skips a bracketed record, which may nest.
-    fn skip_record(&mut self) -> Result<()> {
+    /// Skips blanks and an attribute record; says whether there was a comment.
+    fn skip_attributes(&mut self) -> Result<bool> {
+        let mut comment = self.skip_blank()?;
+        if self.rest.starts_with('[') {
+            comment |= self.skip_record()?;
+            comment |= self.skip_blank()?;
+        }
+        Ok(comment)
+    }
+
+    /// Skips a bracketed record, which may nest; says whether there was a comment.
+    fn skip_record(&mut self) -> Result<bool> {
+        let mut comment = false;
         let mut depth = 0usize;
         loop {
             match self.token()? {
                 "" => bail!("unterminated attribute record"),
                 "[" => depth += 1,
                 "]" => depth = depth.saturating_sub(1),
-                _ => {}
+                token => comment |= token.starts_with("//") || token.starts_with("/*"),
             }
             if depth == 0 {
-                return Ok(());
+                return Ok(comment);
             }
         }
     }
@@ -276,7 +283,11 @@ fn unescape(body: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Query, parse_section, read_custom_xml};
+    use super::{QUERY_LIMIT, Query, parse_section};
+
+    fn read_custom_xml(part: &[u8]) -> anyhow::Result<Option<Vec<Query>>> {
+        super::read_custom_xml(part, &mut QUERY_LIMIT.clone())
+    }
 
     fn query(name: &str, formula: &str) -> Query {
         Query {
@@ -325,6 +336,19 @@ mod tests {
         ] {
             assert!(parse_section(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_limit_is_for_all_parts_together() {
+        let workbook = std::io::Cursor::new(include_bytes!("../tests/fixture.xlsm"));
+        let mut workbook = zip::ZipArchive::new(workbook).unwrap();
+        let part = workbook.by_name("customXml/item1.xml").unwrap();
+        let part = crate::package::read_limited(part, &mut 100_000).unwrap();
+
+        // The section of the fixture takes 264 bytes.
+        let mut remaining = 400;
+        assert!(super::read_custom_xml(&part, &mut remaining).is_ok());
+        assert!(super::read_custom_xml(&part, &mut remaining).is_err());
     }
 
     #[test]

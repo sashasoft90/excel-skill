@@ -107,7 +107,9 @@ Steps for a release:
    lands in `workbook.json` as `generated_by`, so a bump makes `tests/golden.rs` fail
    until the snapshot is refreshed. The diff should be exactly that one line; if it is
    not, something else changed and needs review.
-3. Commit, tag `vX.Y.Z`, push the tag.
+3. Commit, tag `vX.Y.Z`, push the tag. A tag with a hyphen (`v1.1.0-rc.1`) becomes a
+   GitHub pre-release: people can try its assets, the installers keep serving the last
+   full release.
 
 Things the workflow deliberately does:
 

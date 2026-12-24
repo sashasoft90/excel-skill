@@ -3,79 +3,95 @@
 //! One rule protects what is already there: a new snapshot is written beside the old one
 //! and takes its place only when it is complete. Whatever goes wrong before that — a
 //! damaged workbook, a full disk, a panic — leaves the old snapshot as it was.
+//!
+//! Both halves of the exchange live in one work folder that belongs to this run alone. A
+//! killed export cannot clear its folder away. Later runs name it but do not touch it:
+//! they cannot know whether that export is still running.
 
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+/// Short, because Excel writes into the work folder and limits the length of a path.
+const WORK_PREFIX: &str = ".xlsnap-";
+
 pub struct SnapshotDir {
     output: PathBuf,
-    staging: PathBuf,
+    /// Holds `new`, and `old/<name of the output>` during the exchange.
+    work: PathBuf,
+    new: PathBuf,
+    old: PathBuf,
 }
 
 impl SnapshotDir {
     /// Creates the new folder, or refuses when `output` holds something else than an
     /// earlier snapshot, because that would be deleted in the end.
     pub fn create(workbook: &Path, output: &Path) -> Result<Self> {
-        if let Ok(existing) = output.canonicalize() {
-            if workbook.canonicalize()?.starts_with(&existing) {
-                bail!(
-                    "The output folder {} is replaced on every export, and the workbook is in it. \
-                     Choose a folder of its own for the snapshot.",
-                    output.display()
-                );
-            }
-            let is_empty = || fs::read_dir(&existing).is_ok_and(|mut dir| dir.next().is_none());
-            if !existing.join("workbook.json").is_file() && !is_empty() {
-                bail!(
-                    "{} is not an earlier snapshot: it has no workbook.json. The export would \
-                     delete it, so choose another folder or remove it yourself.",
-                    output.display()
-                );
-            }
+        let output = follow_link(output)?;
+        refuse_foreign_content(workbook, &output)?;
+        let name = output
+            .file_name()
+            .with_context(|| format!("{} is not a usable output folder", output.display()))?;
+        let parent = output.parent().unwrap_or(Path::new(""));
+        for message in leftovers(parent, &output) {
+            eprintln!("warning: {message}");
         }
 
-        let staging = sibling(output, "new")?;
-        fs::create_dir_all(&staging)
-            .with_context(|| format!("Failed to create {}", staging.display()))?;
-        Ok(Self {
-            output: output.to_path_buf(),
-            staging,
-        })
+        let work = create_work_folder(parent)
+            .with_context(|| format!("Cannot write beside {}", output.display()))?;
+        let snapshot = Self {
+            new: work.join("new"),
+            old: work.join("old").join(name),
+            work,
+            output,
+        };
+        fs::create_dir(&snapshot.new)?;
+        fs::create_dir(snapshot.work.join("old"))?;
+        // Should this run be killed, nobody commits half a snapshot.
+        fs::write(snapshot.work.join(".gitignore"), "*\n")?;
+        Ok(snapshot)
     }
 
     /// Where to write the new snapshot.
     pub fn path(&self) -> &Path {
-        &self.staging
+        &self.new
     }
 
     /// Puts the finished snapshot in place of the old one.
     pub fn replace_previous(self) -> Result<()> {
         let output = &self.output;
-        let old = sibling(output, "old")?;
-        let had_previous = output.exists();
-
-        // On Windows this fails while another program holds the folder open.
-        if had_previous {
-            fs::rename(output, &old).with_context(|| {
+        if output.exists()
+            && let Err(error) = fs::rename(output, &self.old)
+        {
+            // On Windows a folder that another program holds open cannot be moved.
+            let hint = match error.kind() {
+                ErrorKind::NotFound => "",
+                _ => " Is it open in another program, or a mount point?",
+            };
+            return Err(error).with_context(|| {
                 format!(
-                    "Cannot replace {}; it is unchanged. Is it open in another program?",
+                    "Cannot replace {}; it is unchanged.{hint}",
                     output.display()
                 )
-            })?;
+            });
         }
-        if let Err(error) = fs::rename(&self.staging, output) {
-            if had_previous {
-                fs::rename(&old, output)
-                    .with_context(|| format!("The previous snapshot is now {}", old.display()))?;
+        if let Err(error) = fs::rename(&self.new, output) {
+            if self.old.exists() {
+                fs::rename(&self.old, output).with_context(|| {
+                    format!("The previous snapshot is now {}", self.old.display())
+                })?;
             }
             return Err(error).with_context(|| format!("Cannot create {}", output.display()));
         }
-        if had_previous && let Err(error) = fs::remove_dir_all(&old) {
+        if self.old.exists()
+            && let Err(error) = fs::remove_dir_all(&self.old)
+        {
             eprintln!(
                 "warning: the previous snapshot could not be deleted completely, remove {} yourself: {error}",
-                old.display()
+                self.work.display()
             );
         }
         Ok(())
@@ -83,24 +99,95 @@ impl SnapshotDir {
 }
 
 impl Drop for SnapshotDir {
-    /// Clears away an unfinished snapshot. After a successful export nothing is left here.
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.staging);
+        // An old snapshot still in there could not be put back: the user needs it.
+        let _ = match self.old.exists() {
+            true => fs::remove_dir_all(&self.new),
+            false => fs::remove_dir_all(&self.work),
+        };
     }
 }
 
-/// A name beside `output`, so that renaming never crosses a file system.
-fn sibling(output: &Path, role: &str) -> Result<PathBuf> {
-    let name = output
-        .file_name()
-        .with_context(|| format!("{} is not a usable output folder", output.display()))?
-        .to_string_lossy();
-    Ok(output.with_file_name(format!(".{name}.{role}-{}", std::process::id())))
+fn refuse_foreign_content(workbook: &Path, output: &Path) -> Result<()> {
+    // An output that does not exist yet has no content.
+    let Ok(existing) = output.canonicalize() else {
+        return Ok(());
+    };
+    if workbook.canonicalize()?.starts_with(&existing) {
+        bail!(
+            "The output folder {} is replaced on every export, and the workbook is in it. \
+             Choose a folder of its own for the snapshot.",
+            output.display()
+        );
+    }
+    let is_empty = || fs::read_dir(&existing).is_ok_and(|mut dir| dir.next().is_none());
+    if !existing.join("workbook.json").is_file() && !is_empty() {
+        bail!(
+            "{} is not an earlier snapshot: it has no workbook.json. The export would \
+             delete it, so choose another folder or remove it yourself.",
+            output.display()
+        );
+    }
+    Ok(())
+}
+
+/// The folder behind a symbolic link, so that the folder is replaced and not the link.
+/// Not on Windows, where `canonicalize` gives a `\\?\` path, which Excel refuses.
+fn follow_link(output: &Path) -> Result<PathBuf> {
+    if cfg!(not(windows)) && output.is_symlink() {
+        return output
+            .canonicalize()
+            .with_context(|| format!("{} is a link that leads nowhere", output.display()));
+    }
+    Ok(output.to_path_buf())
+}
+
+/// Creates a folder nobody else has, beside the output so that renaming never crosses a
+/// file system.
+fn create_work_folder(parent: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(parent)?;
+    loop {
+        let random = RandomState::new().hash_one(parent) as u32;
+        let work = parent.join(format!("{WORK_PREFIX}{random:08x}"));
+        match fs::create_dir(&work) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            result => return result.map(|()| work),
+        }
+    }
+}
+
+/// What to tell the user about work folders of other runs.
+fn leftovers(parent: &Path, output: &Path) -> Vec<String> {
+    let mut messages = Vec::new();
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(WORK_PREFIX) {
+            continue;
+        }
+        let work = entry.path();
+        let old = work
+            .join("old")
+            .join(output.file_name().unwrap_or_default());
+        if old.exists() && !output.exists() {
+            let command = if cfg!(windows) { "move" } else { "mv" };
+            messages.push(format!(
+                "an export was stopped before it finished. The snapshot it was replacing is safe; to bring it back:\n  \
+                 {command} \"{}\" \"{}\"",
+                old.display(),
+                output.display()
+            ));
+        } else {
+            messages.push(format!(
+                "{} belongs to an export that is running or was stopped. If none is running, delete it.",
+                work.display()
+            ));
+        }
+    }
+    messages
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SnapshotDir;
+    use super::{SnapshotDir, leftovers};
     use std::fs;
     use std::path::PathBuf;
 
@@ -152,6 +239,69 @@ mod tests {
         assert!(SnapshotDir::create(&workbook, &output).is_err());
         fs::remove_file(output.join("old.txt")).unwrap();
         assert!(SnapshotDir::create(&workbook, &output).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What a killed export can leave: a half-written snapshot, or the old one moved away.
+    #[test]
+    fn leftovers_are_named_and_never_used() {
+        let (root, workbook, output) = setup("killed");
+        let work = root.join(".xlsnap-00000000");
+        fs::create_dir_all(work.join("new")).unwrap();
+        fs::write(work.join("new/ghost.txt"), "ghost").unwrap();
+        let [message] = leftovers(&root, &output).try_into().unwrap();
+        assert!(message.contains(".xlsnap-00000000 belongs"), "{message}");
+
+        SnapshotDir::create(&workbook, &output)
+            .unwrap()
+            .replace_previous()
+            .unwrap();
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        assert!(work.join("new/ghost.txt").exists());
+
+        fs::create_dir_all(work.join("old")).unwrap();
+        let old = work.join("old/snapshot");
+        fs::rename(&output, &old).unwrap();
+        let [message] = leftovers(&root, &output).try_into().unwrap();
+        let paths = format!("\"{}\" \"{}\"", old.display(), output.display());
+        assert!(message.contains(&paths), "{message}");
+        drop(SnapshotDir::create(&workbook, &output).unwrap());
+        assert!(old.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exports_at_the_same_time_do_not_share_a_folder() {
+        let (root, workbook, output) = setup("twice");
+        let first = SnapshotDir::create(&workbook, &output).unwrap();
+        let second = SnapshotDir::create(&workbook, &output).unwrap();
+        assert_ne!(first.path(), second.path());
+        second.replace_previous().unwrap();
+        first.replace_previous().unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_behind_a_link_is_replaced() {
+        let (root, workbook, output) = setup("link");
+        let link = root.join("link");
+        std::os::unix::fs::symlink("snapshot", &link).unwrap();
+        let snapshot = SnapshotDir::create(&workbook, &link).unwrap();
+        snapshot.replace_previous().unwrap();
+        assert!(link.is_symlink());
+        assert!(!output.join("old.txt").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_long_folder_name_works() {
+        let (root, workbook, _) = setup("long");
+        let output = root.join("n".repeat(250));
+        let snapshot = SnapshotDir::create(&workbook, &output).unwrap();
+        snapshot.replace_previous().unwrap();
+        assert!(output.is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 

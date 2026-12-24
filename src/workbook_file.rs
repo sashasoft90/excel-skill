@@ -20,13 +20,13 @@ use crate::components::{
     DOCUMENT_MODULE, FORM, PowerQueryEntry, VbaComponentEntry, component_suffix,
     component_type_name,
 };
-use crate::mashup::{self, Query};
+use crate::mashup::{self, QUERY_LIMIT, Query};
 use crate::ovba::{self, Project};
 use crate::package::{attribute, read_limited};
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
-/// Far above any real VBA project or set of queries.
-const PART_LIMIT: u64 = 256 << 20;
+/// For the VBA project, and again for all custom XML parts together. Far above real ones.
+const PARTS_LIMIT: u64 = 256 << 20;
 /// How a compound file starts. A workbook that is one is either encrypted or a `.xls`.
 const COMPOUND_FILE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
@@ -53,9 +53,10 @@ impl WorkbookSources {
         let mut archive = ZipArchive::new(File::open(workbook_path)?)
             .with_context(|| format!("Not a readable xlsx package: {}", workbook_path.display()))?;
 
-        let project = match vba_project_part(&mut archive)? {
+        let mut parts_left = PARTS_LIMIT;
+        let project = match vba_project_part(&mut archive, &mut parts_left)? {
             Some(part) => {
-                let bytes = read_part(&mut archive, &part)?
+                let bytes = read_part(&mut archive, &part, &mut parts_left)?
                     .with_context(|| format!("The workbook refers to {part}, which is missing"))?;
                 let project = ovba::read_project(bytes)
                     .with_context(|| format!("Cannot read the VBA project ({part})"))?;
@@ -65,9 +66,11 @@ impl WorkbookSources {
         };
 
         let mut queries = Vec::new();
+        let mut parts_left = PARTS_LIMIT;
+        let mut queries_left = QUERY_LIMIT;
         for part in custom_xml_parts(&archive) {
-            let bytes = read_part(&mut archive, &part)?.unwrap_or_default();
-            let found = mashup::read_custom_xml(&bytes)
+            let bytes = read_part(&mut archive, &part, &mut parts_left)?.unwrap_or_default();
+            let found = mashup::read_custom_xml(&bytes, &mut queries_left)
                 .with_context(|| format!("Cannot read the Power Query data ({part})"))?;
             queries.extend(found.unwrap_or_default());
         }
@@ -188,20 +191,24 @@ impl WorkbookSources {
 }
 
 /// Reads one part, or `None` when the package has no such part.
-fn read_part(archive: &mut ZipArchive<File>, name: &str) -> Result<Option<Vec<u8>>> {
+fn read_part(
+    archive: &mut ZipArchive<File>,
+    name: &str,
+    remaining: &mut u64,
+) -> Result<Option<Vec<u8>>> {
     let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(ZipError::FileNotFound) => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("Failed to read {name}")),
     };
-    read_limited(entry, PART_LIMIT)
+    read_limited(entry, remaining)
         .map(Some)
         .with_context(|| format!("Failed to read {name}"))
 }
 
 /// The part name of the VBA project, found by relationship type as Excel does.
-fn vba_project_part(archive: &mut ZipArchive<File>) -> Result<Option<String>> {
-    let Some(rels) = read_part(archive, "xl/_rels/workbook.xml.rels")? else {
+fn vba_project_part(archive: &mut ZipArchive<File>, remaining: &mut u64) -> Result<Option<String>> {
+    let Some(rels) = read_part(archive, "xl/_rels/workbook.xml.rels", remaining)? else {
         return Ok(None);
     };
     let rels = String::from_utf8(rels).context("xl/_rels/workbook.xml.rels is not UTF-8")?;

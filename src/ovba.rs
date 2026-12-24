@@ -25,8 +25,8 @@ const NOT_EXPORTED: [&[u8]; 3] = [
 const CLASS_HEADER: &[u8] = b"VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n";
 
 const CHUNK_SIZE: usize = 4096;
-/// More than the editor accepts for one module: 65,534 lines of 1,023 characters.
-const SOURCE_LIMIT: usize = 64 << 20;
+/// For all modules of a project together, and far above any real one.
+const SOURCE_LIMIT: usize = 256 << 20;
 
 pub struct Project {
     pub code_page: u16,
@@ -75,6 +75,10 @@ impl Module {
 }
 
 pub fn read_project(bytes: Vec<u8>) -> Result<Project> {
+    read_project_within(bytes, SOURCE_LIMIT)
+}
+
+fn read_project_within(bytes: Vec<u8>, mut remaining: usize) -> Result<Project> {
     let mut file =
         CompoundFile::open(Cursor::new(bytes)).context("not a readable compound file")?;
 
@@ -86,7 +90,7 @@ pub fn read_project(bytes: Vec<u8>) -> Result<Project> {
         );
     }
 
-    let directory = decompress(&read_stream(&mut file, "/VBA/dir")?)
+    let directory = decompress(&read_stream(&mut file, "/VBA/dir")?, SOURCE_LIMIT)
         .context("the module list (VBA/dir) is damaged")?;
     let directory = Directory::parse(&directory).context("the module list (VBA/dir) is damaged")?;
 
@@ -99,8 +103,9 @@ pub fn read_project(bytes: Vec<u8>) -> Result<Project> {
         let compressed = stream
             .get(entry.source_offset..)
             .with_context(|| format!("module '{name}' is shorter than its source offset"))?;
-        let source = decompress(compressed)
+        let source = decompress(compressed, remaining)
             .with_context(|| format!("the source of module '{name}' is damaged"))?;
+        remaining -= source.len();
 
         let component_type = match settings.component_type(&entry.name) {
             Some(component_type) => component_type,
@@ -354,8 +359,8 @@ fn u16_of(bytes: &[u8]) -> Result<u16> {
     ))
 }
 
-/// Decompresses a CompressedContainer (MS-OVBA 2.4.1).
-fn decompress(container: &[u8]) -> Result<Vec<u8>> {
+/// Decompresses a CompressedContainer (MS-OVBA 2.4.1) into at most `limit` bytes.
+fn decompress(container: &[u8], limit: usize) -> Result<Vec<u8>> {
     let mut data = container
         .strip_prefix(&[0x01])
         .context("missing compression signature")?;
@@ -363,7 +368,6 @@ fn decompress(container: &[u8]) -> Result<Vec<u8>> {
 
     // Some writers pad the stream; a chunk never starts with two zero bytes.
     while data.iter().any(|byte| *byte != 0) {
-        ensure!(output.len() < SOURCE_LIMIT, "it unpacks to more than 64 MB");
         let header = take_u16(&mut data)?;
         ensure!(header & 0x7000 == 0x3000, "bad chunk signature");
         // The stored size covers the two header bytes, minus three.
@@ -374,6 +378,11 @@ fn decompress(container: &[u8]) -> Result<Vec<u8>> {
         } else {
             decompress_chunk(&mut chunk, &mut output)?;
         }
+        ensure!(
+            output.len() <= limit,
+            "the modules of the project unpack to more than {} MB",
+            SOURCE_LIMIT >> 20
+        );
     }
     Ok(output)
 }
@@ -412,8 +421,12 @@ fn decompress_chunk(chunk: &mut &[u8], output: &mut Vec<u8>) -> Result<()> {
 mod tests {
     use std::io::{Cursor, Read};
 
-    use super::{Directory, Module, ProjectSettings, decompress, decrypt, read_project};
+    use super::{Directory, Module, ProjectSettings, decrypt, read_project};
     use crate::components::{CLASS_MODULE, STANDARD_MODULE, component_suffix};
+
+    fn decompress(container: &[u8]) -> anyhow::Result<Vec<u8>> {
+        super::decompress(container, 1 << 20)
+    }
 
     fn exported(component_type: i32, source: &str) -> String {
         let module = Module {
@@ -456,9 +469,9 @@ mod tests {
         assert_eq!(decompress(&container).unwrap(), [b'x'; 4096]);
 
         // Six bytes that unpack to 4096, over and over.
-        let bomb = [0x03, 0xB0, 0x02, b'a', 0xFC, 0x0F].repeat(16_385);
+        let bomb = [0x03, 0xB0, 0x02, b'a', 0xFC, 0x0F].repeat(257);
         let error = decompress(&[&[0x01], bomb.as_slice()].concat()).unwrap_err();
-        assert!(error.to_string().contains("more than 64 MB"), "{error}");
+        assert!(error.to_string().contains("more than 256 MB"), "{error}");
     }
 
     #[test]
@@ -553,6 +566,13 @@ mod tests {
             );
             assert_eq!(module.exported_source(), std::fs::read(path).unwrap());
         }
+    }
+
+    /// Each module of the fixture takes about 300 bytes, all six about 1,900.
+    #[test]
+    fn the_limit_is_for_all_modules_together() {
+        assert!(super::read_project_within(fixture_project(), 4000).is_ok());
+        assert!(super::read_project_within(fixture_project(), 1000).is_err());
     }
 
     /// Damage of any kind must end in an error or a result, never in a panic or a hang.

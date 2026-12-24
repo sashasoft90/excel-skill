@@ -105,17 +105,15 @@ pub fn read(workbook_path: &Path) -> Result<WorkbookParts> {
     Ok(parts)
 }
 
-/// Reads to the end, but refuses more than `limit` bytes: a few kilobytes of zip can
-/// unpack to gigabytes.
+/// Reads to the end and deducts the size from `remaining`, or refuses when that is not
+/// enough: a few kilobytes of zip can unpack to gigabytes.
 #[cfg(any(not(windows), test))]
-pub(crate) fn read_limited(source: impl Read, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_limited(source: impl Read, remaining: &mut u64) -> Result<Vec<u8>> {
     let mut contents = Vec::new();
-    source.take(limit + 1).read_to_end(&mut contents)?;
-    anyhow::ensure!(
-        contents.len() as u64 <= limit,
-        "it is larger than {} MB, which no workbook needs",
-        limit >> 20
-    );
+    source.take(*remaining + 1).read_to_end(&mut contents)?;
+    *remaining = remaining
+        .checked_sub(contents.len() as u64)
+        .context("it is larger than any workbook needs")?;
     Ok(contents)
 }
 
@@ -426,8 +424,14 @@ mod tests {
 
     #[test]
     fn reading_stops_at_the_limit() {
-        assert_eq!(read_limited(&[7u8; 10][..], 10).unwrap(), [7; 10]);
-        assert!(read_limited(std::io::repeat(0), 10).is_err());
+        let mut remaining = 15;
+        assert_eq!(
+            read_limited(&[7u8; 10][..], &mut remaining).unwrap(),
+            [7; 10]
+        );
+        assert_eq!(remaining, 5);
+        assert!(read_limited(&[7u8; 10][..], &mut remaining).is_err());
+        assert!(read_limited(std::io::repeat(0), &mut remaining).is_err());
     }
 
     #[test]
