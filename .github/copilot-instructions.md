@@ -9,8 +9,10 @@ architecture, the testing strategy (unit tests plus the golden snapshot in
 
 The short version:
 
-- Windows-only Rust CLI; requires Microsoft Excel and **Trust access to the VBA
-  project object model** for anything touching VBA.
+- Rust CLI. On Windows it drives Microsoft Excel and needs **Trust access to the VBA
+  project object model** for anything touching VBA. On Linux `export` reads the same data
+  from the workbook file; `import-vba` is Windows only.
+- Both systems must write the same snapshot.
 - `task test` runs the unit tests plus a byte-for-byte comparison of a real export
   against `tests/expected`. Any output change means regenerating that snapshot with
   `task accept-snapshot` and reviewing the diff — never edit it by hand.
