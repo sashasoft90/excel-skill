@@ -409,7 +409,7 @@ mod tests {
     use std::io::{Cursor, Read};
 
     use super::{Module, decompress, decrypt, read_project};
-    use crate::components::{CLASS_MODULE, STANDARD_MODULE};
+    use crate::components::{CLASS_MODULE, STANDARD_MODULE, component_suffix};
 
     fn exported(component_type: i32, source: &str) -> String {
         let module = Module {
@@ -455,9 +455,7 @@ mod tests {
         assert!(decrypt("\"aä1\"".as_bytes()).is_err());
     }
 
-    /// Damage of any kind must end in an error or a result, never in a panic or a hang.
-    #[test]
-    fn damaged_projects_do_not_panic() {
+    fn fixture_project() -> Vec<u8> {
         let workbook = Cursor::new(include_bytes!("../tests/fixture.xlsm"));
         let mut project = Vec::new();
         zip::ZipArchive::new(workbook)
@@ -466,8 +464,43 @@ mod tests {
             .unwrap()
             .read_to_end(&mut project)
             .unwrap();
-        assert_eq!(read_project(project.clone()).unwrap().modules.len(), 6);
+        project
+    }
 
+    /// `tests/expected` came from Excel. Unlike the golden test this one runs on Windows
+    /// without Excel too.
+    #[test]
+    fn reads_the_fixture_like_excel() {
+        let project = read_project(fixture_project()).unwrap();
+        assert_eq!(project.code_page, 1252);
+
+        let names: Vec<_> = project.modules.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "DieseArbeitsmappe",
+                "Tabelle1",
+                "Tabelle2",
+                "Tabelle3",
+                "Modul1",
+                "Klasse1"
+            ]
+        );
+        for module in &project.modules {
+            let path = format!(
+                "{}/tests/expected/macros/{}{}",
+                env!("CARGO_MANIFEST_DIR"),
+                module.name,
+                component_suffix(module.component_type)
+            );
+            assert_eq!(module.exported_source(), std::fs::read(path).unwrap());
+        }
+    }
+
+    /// Damage of any kind must end in an error or a result, never in a panic or a hang.
+    #[test]
+    fn damaged_projects_do_not_panic() {
+        let project = fixture_project();
         for length in (0..project.len()).step_by(251) {
             let _ = read_project(project[..length].to_vec());
         }
