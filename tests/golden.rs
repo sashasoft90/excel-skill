@@ -10,8 +10,9 @@
 //! resources non-reproducibly (see `docs/TODO.md`), so a fixture with forms could
 //! not be compared byte for byte.
 //!
-//! Requires Microsoft Excel with "Trust access to the VBA project object model"
-//! enabled, because exporting VBA and Power Query goes through Excel automation.
+//! On Windows this requires Microsoft Excel with "Trust access to the VBA project object
+//! model" enabled, because exporting VBA and Power Query goes through Excel automation.
+//! Elsewhere both are read from the file and the result has to be the same bytes.
 
 use std::collections::BTreeSet;
 use std::fs;

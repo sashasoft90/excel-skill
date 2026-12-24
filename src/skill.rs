@@ -33,16 +33,17 @@ pub fn print_to_stdout() {
 
 /// Resolves where the skill should go when the user did not name a directory.
 ///
-/// Agents look in `<project>\.claude\skills` and `%USERPROFILE%\.claude\skills`.
+/// Agents look in `.claude/skills` of the project and of the user's home directory.
 pub fn default_directory(global: bool) -> Result<PathBuf> {
-    let root = if global {
-        PathBuf::from(
-            std::env::var("USERPROFILE")
-                .context("USERPROFILE is not set, so the home directory is unknown")?,
-        )
-    } else {
-        std::env::current_dir().context("Failed to determine the current directory")?
-    };
+    let root =
+        if global {
+            let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            PathBuf::from(std::env::var(variable).with_context(|| {
+                format!("{variable} is not set, so the home directory is unknown")
+            })?)
+        } else {
+            std::env::current_dir().context("Failed to determine the current directory")?
+        };
 
     Ok(root.join(".claude").join("skills"))
 }

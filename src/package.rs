@@ -367,7 +367,10 @@ fn resolve_target(base_directory: &str, target: &str) -> String {
     format!("{base_directory}/{target}")
 }
 
-fn attribute(element: &quick_xml::events::BytesStart, name: &[u8]) -> Result<Option<String>> {
+pub(crate) fn attribute(
+    element: &quick_xml::events::BytesStart,
+    name: &[u8],
+) -> Result<Option<String>> {
     for attribute in element.attributes() {
         let attribute = attribute?;
         if attribute.key.local_name().as_ref() == name {

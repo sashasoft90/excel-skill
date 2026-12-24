@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use encoding_rs::WINDOWS_1252;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use windows::Win32::System::Com::IDispatch;
 
@@ -13,26 +13,15 @@ use crate::com::{
     get_property_opt, put_property, to_dispatch, to_i32, to_string, var_bool, var_dispatch,
     var_i32, var_str,
 };
+use crate::components::{
+    PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
+};
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
 const EXCEL_APPLICATION: &str = "Excel.Application";
 const VBEXT_DOCUMENT_MODULE: i32 = 100;
 /// Prefix `Path::canonicalize` adds on Windows.
 const VERBATIM_PREFIX: &str = r"\\?\";
-
-#[derive(Serialize)]
-struct VbaComponentEntry {
-    name: String,
-    #[serde(rename = "type")]
-    component_type: String,
-    path: String,
-}
-
-#[derive(Serialize)]
-struct PowerQueryEntry {
-    name: String,
-    path: String,
-}
 
 #[derive(Deserialize)]
 struct SnapshotManifest {
@@ -449,26 +438,6 @@ fn strip_vba_export_metadata(content: &str) -> String {
     }
 
     result.join("\n").trim().to_string()
-}
-
-fn component_type_name(component_type: i32) -> String {
-    match component_type {
-        1 => "standard_module".to_string(),
-        2 => "class_module".to_string(),
-        3 => "form".to_string(),
-        100 => "document_module".to_string(),
-        other => format!("unknown:{other}"),
-    }
-}
-
-fn component_suffix(component_type: i32) -> &'static str {
-    match component_type {
-        1 => ".bas",
-        2 => ".cls",
-        3 => ".frm",
-        100 => ".cls",
-        _ => ".txt",
-    }
 }
 
 fn manifest_relative_path(relative_path: &str) -> PathBuf {

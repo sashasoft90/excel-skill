@@ -1,7 +1,18 @@
+// Two readers for VBA and Power Query: Excel automation on Windows, the workbook file
+// elsewhere. The latter is compiled for tests on Windows too, so both systems check it.
+#[cfg(windows)]
 mod com;
+mod components;
+#[cfg(windows)]
 mod excel;
+#[cfg(any(not(windows), test))]
+mod mashup;
+#[cfg(any(not(windows), test))]
+mod ovba;
 mod package;
 mod skill;
+#[cfg(not(windows))]
+mod workbook_file;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -88,7 +99,8 @@ enum Commands {
     ///
     /// The output folder is recreated from scratch on every run, so items deleted in
     /// Excel disappear from Git too — keep nothing of your own in it. The workbook is
-    /// read from disk and opened read-only, so save it in Excel first.
+    /// read from disk and never modified, so save it in Excel first. On Windows this needs
+    /// Microsoft Excel; elsewhere everything is read from the file, without UserForms.
     Export {
         /// The .xlsm or .xlsx workbook to export.
         workbook: PathBuf,
@@ -98,6 +110,8 @@ enum Commands {
     },
 
     /// Import VBA source from a snapshot back into a workbook.
+    ///
+    /// Works only on Windows with Microsoft Excel; elsewhere it stops with an error.
     ///
     /// Only VBA is imported: Power Query, sheet data, tables and defined names in a
     /// snapshot are export-only. The workbook does not need to be closed — if it is
@@ -116,10 +130,10 @@ enum Commands {
     /// The skill is carried inside this binary, so it always matches the installed
     /// version. Re-running replaces the previous copy, which is what keeps an update
     /// from leaving a stale skill behind. By default it goes into
-    /// `.\.claude\skills` of the current directory; agents pick it up on their next
+    /// `.claude/skills` of the current directory; agents pick it up on their next
     /// start, not while running.
     Skill {
-        /// Install for every project, under %USERPROFILE%\.claude\skills.
+        /// Install for every project, under .claude/skills in your home directory.
         #[arg(long, conflicts_with_all = ["dir", "print"])]
         global: bool,
 
@@ -256,7 +270,7 @@ fn run() -> Result<()> {
         Commands::ImportVba { workbook, input } => {
             let workbook = absolute_path(&workbook)?;
             let input = absolute_path(&input)?;
-            excel::import_vba_project(&workbook, &input)?;
+            import_vba_project(&workbook, &input)?;
             println!(
                 "Imported VBA components from {} into {}",
                 input.display(),
@@ -286,6 +300,19 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+use excel::import_vba_project;
+
+/// Writing a VBA project takes Excel; refuse before touching anything.
+#[cfg(not(windows))]
+fn import_vba_project(workbook_path: &Path, _input_dir: &Path) -> Result<()> {
+    bail!(
+        "import-vba works only on Windows with Microsoft Excel. {} was not changed. \
+         Commit the snapshot and run import-vba on a Windows machine.",
+        workbook_path.display()
+    )
+}
+
 /// Resolves a path against the current directory without requiring it to exist,
 /// the equivalent of Python's `Path.resolve()`.
 ///
@@ -300,6 +327,11 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
     if !workbook_path.exists() {
         bail!("Workbook not found: {}", workbook_path.display());
     }
+
+    // Also before the directory is recreated: a workbook that cannot be read must not
+    // cost the user the previous snapshot.
+    #[cfg(not(windows))]
+    let sources = workbook_file::WorkbookSources::read(workbook_path)?;
 
     // Must happen before the directory is recreated — that destroys the evidence.
     warn_on_format_change(output_dir);
@@ -372,9 +404,17 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         });
     }
 
-    let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
-    manifest.vba_components = com_artifacts.vba_components;
-    manifest.power_queries = com_artifacts.power_queries;
+    #[cfg(windows)]
+    {
+        let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
+        manifest.vba_components = com_artifacts.vba_components;
+        manifest.power_queries = com_artifacts.power_queries;
+    }
+    #[cfg(not(windows))]
+    {
+        manifest.vba_components = sources.export_vba_components(output_dir)?;
+        manifest.power_queries = sources.export_power_queries(output_dir)?;
+    }
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
     Ok(())
