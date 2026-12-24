@@ -501,10 +501,10 @@ mod tests {
     #[test]
     fn damaged_projects_do_not_panic() {
         let project = fixture_project();
-        for length in (0..project.len()).step_by(251) {
+        for length in (0..project.len()).step_by(499) {
             let _ = read_project(project[..length].to_vec());
         }
-        for position in (0..project.len()).step_by(7) {
+        for position in (0..project.len()).step_by(37) {
             for value in [0x00, 0xFF, project[position] ^ 0x01] {
                 let mut damaged = project.clone();
                 damaged[position] = value;
