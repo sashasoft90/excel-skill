@@ -41,6 +41,25 @@ jobs:
       - name: Build
         run: cargo build --release
 
+      # Against the latest full release, in the PowerShell that Windows ships.
+      - name: Installer
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'some dir'
+          $exe = Join-Path $dir 'excel-skill-cli.exe'
+          $first = .\install.ps1 -InstallDir $dir *>&1 | Out-String
+          if ($first -notmatch 'Installed excel-skill-cli') { throw "install: $first" }
+          $released = [IO.File]::ReadAllBytes($exe)
+
+          $second = .\install.ps1 -InstallDir $dir *>&1 | Out-String
+          if ($second -notmatch 'already up to date') { throw "second run: $second" }
+
+          # Another build with the same version, as a release candidate is one.
+          [IO.File]::WriteAllBytes($exe, $released + [byte] 0)
+          $third = .\install.ps1 -InstallDir $dir *>&1 | Out-String
+          if ($third -notmatch 'Updated excel-skill-cli') { throw "update: $third" }
+          if ((Get-Item $exe).Length -ne $released.Length) { throw 'the binary was not replaced' }
+
   linux:
     runs-on: ubuntu-latest
     env:

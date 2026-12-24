@@ -48,26 +48,20 @@ function Get-Sha256Hex([string] $Path) {
     }
 }
 
-function Get-LatestVersion {
-    try {
-        $release = Invoke-RestMethod "https://api.github.com/repos/$repository/releases/latest"
-        return $release.tag_name -replace '^v', ''
-    } catch {
-        # Only used for reporting; the download itself does not need the API.
-        return $null
+function Get-ExpectedHash([string] $SumsPath, [string] $Name) {
+    $line = Get-Content $SumsPath |
+        Where-Object { ($_ -split '\s+')[1] -eq $Name } |
+        Select-Object -First 1
+    if (-not $line) {
+        throw "SHA256SUMS has no entry for $Name."
     }
+    return ($line -split '\s+')[0].ToLower()
 }
 
 $installed = $null
 $exe = Join-Path $InstallDir 'excel-skill-cli.exe'
 if (Test-Path $exe) {
     $installed = (& $exe --version) -replace '^\S+\s+', ''
-}
-
-$latest = Get-LatestVersion
-if ($installed -and $latest -and $installed -eq $latest) {
-    Write-Host "excel-skill-cli $installed is already up to date." -ForegroundColor Green
-    exit 0
 }
 
 $staging = Join-Path ([IO.Path]::GetTempPath()) ("excel-skill-cli-" + [Guid]::NewGuid())
@@ -78,23 +72,24 @@ try {
     $base = "https://github.com/$repository/releases/latest/download"
     $zip = Join-Path $staging $archive
 
+    $sumsPath = Join-Path $staging 'SHA256SUMS'
+    Invoke-WebRequest "$base/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
+
+    # Compare the file, not the version: a release candidate reports the version of the
+    # release it is a candidate for, and would never be replaced by it.
+    $expectedExe = Get-ExpectedHash $sumsPath 'excel-skill-cli.exe'
+    if ($installed -and (Get-Sha256Hex $exe) -eq $expectedExe) {
+        Write-Host "excel-skill-cli $installed is already up to date." -ForegroundColor Green
+        return
+    }
+
     Write-Host "Downloading $archive..."
     Invoke-WebRequest "$base/$archive" -OutFile $zip -UseBasicParsing
 
     Write-Host 'Verifying checksum...'
-    $sumsPath = Join-Path $staging 'SHA256SUMS'
-    Invoke-WebRequest "$base/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
-
-    $expected = (Get-Content $sumsPath |
-        Where-Object { $_ -match [regex]::Escape($archive) + '\s*$' } |
-        ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
-
-    if (-not $expected) {
-        throw "SHA256SUMS has no entry for $archive."
-    }
-
+    $expected = Get-ExpectedHash $sumsPath $archive
     $actual = Get-Sha256Hex $zip
-    if ($actual -ne $expected.ToLower()) {
+    if ($actual -ne $expected) {
         throw "Checksum mismatch for ${archive}: expected $expected, got $actual."
     }
 
@@ -106,11 +101,7 @@ try {
     $updater = Join-Path $staging 'install.ps1'
     Invoke-WebRequest "$base/install.ps1" -OutFile $updater -UseBasicParsing
 
-    $expectedUpdater = (Get-Content $sumsPath |
-        Where-Object { $_ -match 'install\.ps1\s*$' } |
-        ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
-
-    if ($expectedUpdater -and (Get-Sha256Hex $updater) -ne $expectedUpdater.ToLower()) {
+    if ((Get-Sha256Hex $updater) -ne (Get-ExpectedHash $sumsPath 'install.ps1')) {
         throw 'Checksum mismatch for install.ps1.'
     }
 

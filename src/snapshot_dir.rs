@@ -36,9 +36,6 @@ impl SnapshotDir {
             .file_name()
             .with_context(|| format!("{} is not a usable output folder", output.display()))?;
         let parent = output.parent().unwrap_or(Path::new(""));
-        for message in leftovers(parent, &output) {
-            eprintln!("warning: {message}");
-        }
 
         let work = create_work_folder(parent)
             .with_context(|| format!("Cannot write beside {}", output.display()))?;
@@ -105,6 +102,10 @@ impl Drop for SnapshotDir {
             true => fs::remove_dir_all(&self.new),
             false => fs::remove_dir_all(&self.work),
         };
+        // Only now, because the advice depends on whether this export succeeded.
+        for message in leftovers(self.work.parent().unwrap_or(Path::new(""))) {
+            eprintln!("warning: {message}");
+        }
     }
 }
 
@@ -134,12 +135,14 @@ fn refuse_foreign_content(workbook: &Path, output: &Path) -> Result<()> {
 /// The folder behind a symbolic link, so that the folder is replaced and not the link.
 /// Not on Windows, where `canonicalize` gives a `\\?\` path, which Excel refuses.
 fn follow_link(output: &Path) -> Result<PathBuf> {
+    // Without a slash at the end, which would mean the folder and not the link.
+    let output: PathBuf = output.components().collect();
     if cfg!(not(windows)) && output.is_symlink() {
         return output
             .canonicalize()
             .with_context(|| format!("{} is a link that leads nowhere", output.display()));
     }
-    Ok(output.to_path_buf())
+    Ok(output)
 }
 
 /// Creates a folder nobody else has. A snapshot needs it beside the output, so that
@@ -156,31 +159,33 @@ pub(crate) fn create_work_folder(parent: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// What to tell the user about work folders of other runs.
-fn leftovers(parent: &Path, output: &Path) -> Vec<String> {
+/// What to tell the user about the work folders of stopped exports.
+fn leftovers(parent: &Path) -> Vec<String> {
     let mut messages = Vec::new();
     for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
         if !entry.file_name().to_string_lossy().starts_with(WORK_PREFIX) {
             continue;
         }
         let work = entry.path();
-        let old = work
-            .join("old")
-            .join(output.file_name().unwrap_or_default());
-        if old.exists() && !output.exists() {
-            let command = if cfg!(windows) { "move" } else { "mv" };
-            messages.push(format!(
+        // The snapshot that was being replaced, if it has nothing in its place now.
+        let lost = fs::read_dir(work.join("old"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find(|old| !parent.join(old.file_name()).exists());
+        messages.push(match lost {
+            Some(old) => format!(
                 "an export was stopped before it finished. The snapshot it was replacing is safe; to bring it back:\n  \
-                 {command} \"{}\" \"{}\"",
-                old.display(),
-                output.display()
-            ));
-        } else {
-            messages.push(format!(
+                 {} \"{}\" \"{}\"",
+                if cfg!(windows) { "move" } else { "mv" },
+                old.path().display(),
+                parent.join(old.file_name()).display()
+            ),
+            None => format!(
                 "{} belongs to an export that is running or was stopped. If none is running, delete it.",
                 work.display()
-            ));
-        }
+            ),
+        });
     }
     messages
 }
@@ -249,7 +254,7 @@ mod tests {
         let work = root.join(".xlsnap-00000000");
         fs::create_dir_all(work.join("new")).unwrap();
         fs::write(work.join("new/ghost.txt"), "ghost").unwrap();
-        let [message] = leftovers(&root, &output).try_into().unwrap();
+        let [message] = leftovers(&root).try_into().unwrap();
         assert!(message.contains(".xlsnap-00000000 belongs"), "{message}");
 
         SnapshotDir::create(&workbook, &output)
@@ -262,11 +267,19 @@ mod tests {
         fs::create_dir_all(work.join("old")).unwrap();
         let old = work.join("old").join("snapshot");
         fs::rename(&output, &old).unwrap();
-        let [message] = leftovers(&root, &output).try_into().unwrap();
+        let [message] = leftovers(&root).try_into().unwrap();
         let paths = format!("\"{}\" \"{}\"", old.display(), output.display());
         assert!(message.contains(&paths), "{message}");
-        drop(SnapshotDir::create(&workbook, &output).unwrap());
+        // The advice is for the snapshot that is missing, whatever is exported now.
+        drop(SnapshotDir::create(&workbook, &root.join("other")).unwrap());
         assert!(old.exists());
+        // Once there is a new one, the old copy must not be moved into it.
+        SnapshotDir::create(&workbook, &output)
+            .unwrap()
+            .replace_previous()
+            .unwrap();
+        let [message] = leftovers(&root).try_into().unwrap();
+        assert!(message.contains("delete it"), "{message}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -292,6 +305,13 @@ mod tests {
         snapshot.replace_previous().unwrap();
         assert!(link.is_symlink());
         assert!(!output.join("old.txt").exists());
+
+        // As the shell completes it.
+        fs::write(output.join("workbook.json"), "{}").unwrap();
+        let snapshot = SnapshotDir::create(&workbook, &root.join("link/")).unwrap();
+        snapshot.replace_previous().unwrap();
+        assert!(link.is_symlink());
+        assert!(!output.join("workbook.json").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

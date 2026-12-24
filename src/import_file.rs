@@ -24,7 +24,18 @@ impl ImportFile {
     pub fn prepare(source: &Path) -> Result<Self> {
         let contents =
             fs::read(source).with_context(|| format!("Failed to read {}", source.display()))?;
-        let converted = with_crlf(&with_windows_encoding(&contents)?);
+        let resources = source.with_extension("frx");
+        if names_resources(source, &contents) && !resources.exists() {
+            bail!("{} is missing, and the form needs it", resources.display());
+        }
+
+        let converted = for_excel(&contents)?;
+        if std::str::from_utf8(&contents).is_ok_and(|text| !text.is_ascii()) {
+            println!(
+                "{} is UTF-8 and is imported as Windows-1252.",
+                source.display()
+            );
+        }
         if converted == contents {
             return Ok(Self {
                 path: source.to_path_buf(),
@@ -42,7 +53,6 @@ impl ImportFile {
         };
         fs::write(&copy.path, converted)
             .with_context(|| format!("Failed to write {}", copy.path.display()))?;
-        let resources = source.with_extension("frx");
         if resources.exists() {
             fs::copy(&resources, copy.path.with_extension("frx"))
                 .with_context(|| format!("Failed to copy {}", resources.display()))?;
@@ -63,9 +73,42 @@ impl Drop for ImportFile {
     }
 }
 
+/// The code of a document module, which Excel takes as text. Goes through the same checks
+/// as a file, so that no kind of module accepts what another refuses.
+pub fn read_code(source: &Path) -> Result<String> {
+    let contents =
+        fs::read(source).with_context(|| format!("Failed to read {}", source.display()))?;
+    Ok(decode_code(&for_excel(&contents)?))
+}
+
+fn decode_code(windows_text: &[u8]) -> String {
+    let (text, _) = WINDOWS_1252.decode_without_bom_handling(windows_text);
+    text.into_owned()
+}
+
+/// Whether this is a form that refers to a `.frx`, as in `OleObjectBlob = "Form1.frx":0000`.
+fn names_resources(source: &Path, contents: &[u8]) -> bool {
+    source
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("frm"))
+        && contents
+            .windows(6)
+            .any(|text| text.eq_ignore_ascii_case(b".frx\":"))
+}
+
+/// The one form in which every macro file reaches Excel.
+fn for_excel(contents: &[u8]) -> Result<Vec<u8>> {
+    if contents.contains(&0) {
+        bail!(
+            "the file is not text in UTF-8 or a Windows code page, but probably UTF-16. \
+             Save it as UTF-8"
+        );
+    }
+    Ok(with_crlf(&with_windows_encoding(contents)?))
+}
+
 /// Turns UTF-8 into Windows-1252 and drops a byte order mark. Text that is not UTF-8 is in
-/// a Windows code page already and stays as it is, the rule `import-vba` has for the code
-/// of document modules too.
+/// a Windows code page already and stays as it is.
 fn with_windows_encoding(contents: &[u8]) -> Result<Vec<u8>> {
     let has_mark = contents.starts_with(b"\xEF\xBB\xBF");
     let text = match std::str::from_utf8(contents) {
@@ -104,7 +147,7 @@ fn with_crlf(text: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportFile, with_crlf, with_windows_encoding};
+    use super::{ImportFile, decode_code, for_excel, read_code, with_crlf, with_windows_encoding};
     use crate::snapshot_dir::create_work_folder;
     use std::fs;
 
@@ -139,6 +182,46 @@ mod tests {
         let error = with_windows_encoding("' ä Лист".as_bytes()).unwrap_err();
         assert!(error.to_string().contains("'Л'"), "{error}");
         assert!(with_windows_encoding(b"\xEF\xBB\xBF' \xE4").is_err());
+    }
+
+    #[test]
+    fn utf16_is_refused() {
+        let error = for_excel(b"\xFF\xFEx\0\r\0\n\0").unwrap_err();
+        assert!(error.to_string().contains("UTF-16"), "{error}");
+    }
+
+    #[test]
+    fn document_modules_follow_the_same_rules() {
+        let folder = create_work_folder(&std::env::temp_dir()).unwrap();
+        let file = folder.join("Sheet1.cls");
+        let read = |contents: &[u8]| {
+            fs::write(&file, contents).unwrap();
+            read_code(&file)
+        };
+        // CR alone made one line of the module, which then went as a header.
+        let text = read(b"VERSION 1.0 CLASS\rx = 1\r").unwrap();
+        assert_eq!(text, "VERSION 1.0 CLASS\r\nx = 1\r\n");
+        assert_eq!(read("' ä €".as_bytes()).unwrap(), "' ä €");
+        assert_eq!(read(b"' \xE4 \x80").unwrap(), "' ä €");
+        assert!(read("' →".as_bytes()).is_err());
+        assert!(read(b"x\0").is_err());
+        fs::remove_dir_all(folder).unwrap();
+
+        // Every byte of Windows-1252 survives.
+        let all: Vec<u8> = (0x80..=0xFF).collect();
+        assert_eq!(for_excel(decode_code(&all).as_bytes()).unwrap(), all);
+    }
+
+    #[test]
+    fn a_form_without_its_resources_is_refused() {
+        let folder = create_work_folder(&std::env::temp_dir()).unwrap();
+        let form = folder.join("UserForm1.frm");
+        fs::write(&form, "OleObjectBlob = \"UserForm1.frx\":0000\r\n").unwrap();
+        let error = ImportFile::prepare(&form).err().unwrap();
+        assert!(error.to_string().contains("UserForm1.frx is missing"));
+        fs::write(folder.join("UserForm1.frx"), "x").unwrap();
+        assert!(ImportFile::prepare(&form).is_ok());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

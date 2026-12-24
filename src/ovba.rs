@@ -7,6 +7,7 @@
 //! The input may be damaged or hostile, so every read is bounds-checked and a surprise
 //! is an error, never a panic or a silently shorter result.
 
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -95,9 +96,15 @@ fn read_project_within(bytes: Vec<u8>, mut remaining: usize) -> Result<Project> 
     let directory = Directory::parse(&directory).context("the module list (VBA/dir) is damaged")?;
 
     let mut modules = Vec::new();
+    let mut seen_streams = HashSet::new();
     for entry in &directory.modules {
         let name = directory.text(&entry.name_unicode, &entry.name)?;
         let stream_name = directory.text(&entry.stream_unicode, &entry.stream)?;
+        // Otherwise a small file could have one large stream read thousands of times.
+        ensure!(
+            seen_streams.insert(stream_name.to_lowercase()),
+            "module '{name}' shares its stream with another one"
+        );
         let stream = read_stream(&mut file, &format!("/VBA/{stream_name}"))
             .with_context(|| format!("module '{name}'"))?;
         let compressed = stream

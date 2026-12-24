@@ -129,7 +129,12 @@ Linux export keeps the code page and writes LF, Git may change the line endings,
 editors save UTF-8. `import-vba` accepts all of it: when a file is not fit for Excel, it
 imports a temporary copy with CRLF and with UTF-8 converted to Windows-1252. The snapshot
 is not changed. All files are checked first; a character that Windows-1252 does not have
-is an error that names the module, and the workbook stays as it was.
+is an error that names the module, and the workbook stays as it was. So are UTF-16 and a
+form without its `.frx`.
+
+One limit: a file counts as UTF-8 when all of it is valid UTF-8. A short text in a Thai,
+Chinese or Korean code page can be that by chance. `import-vba` names every file it
+converts; import such a module by hand.
 
 If Git shows whole macro files as changed after a change of machine, add `*.bas text`,
 `*.cls text`, `*.frm text` and `*.frx binary` to the `.gitattributes` of that repository.
@@ -171,8 +176,8 @@ excel_snapshot\
   disappear from Git too. The new snapshot takes the place of the old one only when it
   is complete, so a failed export changes nothing.
 - An export that is killed (Ctrl-C, power loss) leaves a folder `.xlsnap-…` beside the
-  snapshot. Git ignores it. The next export names it; delete it when no export is running.
-  If the snapshot itself is missing, it is in that folder, and the next export prints the
+  snapshot. Git ignores it. An export names it at the end; delete it when no export is running.
+  If a snapshot is missing because of that, it is in that folder, and the message has the
   command that brings it back.
 - An output folder that contains the workbook, or that has content but no `workbook.json`,
   is refused, because replacing it would delete your files.

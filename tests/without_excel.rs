@@ -179,7 +179,10 @@ fn vba_project(code_page: u16, visibility: u8, modules: &[TestModule]) -> Vec<u8
             .flat_map(u16::to_le_bytes)
             .collect();
         // Stream names differ from module names on purpose.
-        let stream = format!("Stream{index}");
+        let stream = match module.name {
+            "Shared" => "Stream0".to_string(),
+            _ => format!("Stream{index}"),
+        };
         let stream_unicode: Vec<u8> = stream.encode_utf16().flat_map(u16::to_le_bytes).collect();
         record(0x0019, module.name_bytes);
         record(0x0047, &unicode);
@@ -208,6 +211,8 @@ fn vba_project(code_page: u16, visibility: u8, modules: &[TestModule]) -> Vec<u8
     drop(write);
     file.create_storage("/VBA").unwrap();
     streams.push(("/VBA/dir".to_string(), compress(&directory)));
+    // A stream that two modules name is written once.
+    streams.dedup_by(|second, first| second.0 == first.0);
     for (path, contents) in streams {
         file.create_stream(path)
             .unwrap()
@@ -456,6 +461,14 @@ fn a_damaged_project_is_refused() {
         case.export_refused()
             .contains("Cannot read the VBA project")
     );
+
+    let modules = [
+        ascii_module("Module", "Module1", "x\r\n"),
+        ascii_module("Module", "Shared", "x\r\n"),
+    ];
+    let project = vba_project(1252, NOT_LOCKED, &modules);
+    let case = Case::with_parts("shared", &[(VBA_PART, Some(project))]);
+    assert!(case.export_refused().contains("shares its stream"));
 
     let case = Case::with_parts("missing", &[(VBA_PART, None)]);
     assert!(case.export_refused().contains("which is missing"));

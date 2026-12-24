@@ -3,7 +3,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use encoding_rs::WINDOWS_1252;
 use serde::Deserialize;
 use serde_json::Value;
 use windows::Win32::System::Com::IDispatch;
@@ -16,7 +15,7 @@ use crate::com::{
 use crate::components::{
     DOCUMENT_MODULE, PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
 };
-use crate::import_file::ImportFile;
+use crate::import_file::{ImportFile, read_code};
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
 const EXCEL_APPLICATION: &str = "Excel.Application";
@@ -328,8 +327,7 @@ impl<'a> ComponentToImport<'a> {
         }
 
         let source = if component_type == "document_module" {
-            read_vba_source_text(&source_path)
-                .map(|text| Source::Code(strip_vba_export_metadata(&text)))
+            read_code(&source_path).map(|text| Source::Code(strip_vba_export_metadata(&text)))
         } else {
             ImportFile::prepare(&source_path).map(Source::File)
         };
@@ -417,30 +415,6 @@ fn find_vba_component(vb_project: &IDispatch, component_name: &str) -> Result<Op
     }
 
     Ok(None)
-}
-
-fn read_vba_source_text(path: &Path) -> Result<String> {
-    let raw = fs::read(path)?;
-
-    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8(raw[3..].to_vec()).with_context(|| {
-            format!(
-                "Unable to decode VBA source file as UTF-8: {}",
-                path.display()
-            )
-        });
-    }
-
-    if let Ok(value) = String::from_utf8(raw.clone()) {
-        return Ok(value);
-    }
-
-    let (decoded, _, had_errors) = WINDOWS_1252.decode(&raw);
-    if had_errors {
-        bail!("Unable to decode VBA source file: {}", path.display());
-    }
-
-    Ok(decoded.into_owned())
 }
 
 fn strip_vba_export_metadata(content: &str) -> String {
