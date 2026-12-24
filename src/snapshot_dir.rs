@@ -167,13 +167,18 @@ fn leftovers(parent: &Path) -> Vec<String> {
             continue;
         }
         let work = entry.path();
-        // The snapshot that was being replaced, if it has nothing in its place now.
-        let lost = fs::read_dir(work.join("old"))
+        // The snapshot that was being replaced, if it had been moved away already.
+        let old = fs::read_dir(work.join("old"))
             .into_iter()
             .flatten()
             .flatten()
-            .find(|old| !parent.join(old.file_name()).exists());
-        messages.push(match lost {
+            .next();
+        messages.push(match old {
+            Some(old) if parent.join(old.file_name()).exists() => format!(
+                "{} is an earlier copy of {}, left by an export that was stopped.",
+                old.path().display(),
+                parent.join(old.file_name()).display()
+            ),
             Some(old) => format!(
                 "an export was stopped before it finished. The snapshot it was replacing is safe; to bring it back:\n  \
                  {} \"{}\" \"{}\"",
@@ -279,7 +284,7 @@ mod tests {
             .replace_previous()
             .unwrap();
         let [message] = leftovers(&root).try_into().unwrap();
-        assert!(message.contains("delete it"), "{message}");
+        assert!(message.contains("is an earlier copy of"), "{message}");
         fs::remove_dir_all(root).unwrap();
     }
 

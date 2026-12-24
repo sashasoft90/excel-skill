@@ -327,7 +327,7 @@ impl<'a> ComponentToImport<'a> {
         }
 
         let source = if component_type == "document_module" {
-            read_code(&source_path).map(|text| Source::Code(strip_vba_export_metadata(&text)))
+            read_code(&source_path).map(Source::Code)
         } else {
             ImportFile::prepare(&source_path).map(Source::File)
         };
@@ -417,41 +417,6 @@ fn find_vba_component(vb_project: &IDispatch, component_name: &str) -> Result<Op
     Ok(None)
 }
 
-fn strip_vba_export_metadata(content: &str) -> String {
-    let lines: Vec<&str> = content
-        .lines()
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect();
-    let mut result = Vec::new();
-    let mut index = 0usize;
-
-    if index < lines.len() && lines[index].starts_with("VERSION ") {
-        index += 1;
-    }
-
-    if index < lines.len() && lines[index].trim() == "BEGIN" {
-        index += 1;
-        while index < lines.len() && lines[index].trim() != "END" {
-            index += 1;
-        }
-        if index < lines.len() && lines[index].trim() == "END" {
-            index += 1;
-        }
-    }
-
-    while index < lines.len() {
-        let line = lines[index];
-        if line.starts_with("Attribute VB_") {
-            index += 1;
-            continue;
-        }
-        result.push(line);
-        index += 1;
-    }
-
-    result.join("\n").trim().to_string()
-}
-
 fn manifest_relative_path(relative_path: &str) -> PathBuf {
     let mut path = PathBuf::new();
     for segment in relative_path.split('/') {
@@ -492,16 +457,7 @@ fn normalize_path_key(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{manifest_relative_path, strip_vba_export_metadata};
-
-    #[test]
-    fn strips_vba_export_headers() {
-        let input = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"Module1\"\nOption Explicit\nSub Test()\nEnd Sub\n";
-        assert_eq!(
-            strip_vba_export_metadata(input),
-            "Option Explicit\nSub Test()\nEnd Sub"
-        );
-    }
+    use super::manifest_relative_path;
 
     #[test]
     fn converts_manifest_relative_path() {

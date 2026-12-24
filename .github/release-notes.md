@@ -10,7 +10,9 @@ refused; earlier versions deleted it.
   model** enabled in Excel's Trust Center for anything that touches VBA.
 - **Linux:** x86_64, no other requirements.
 
-`import-vba` now accepts macro files with any line endings and in UTF-8. Until now a class
+`import-vba` now accepts macro files with any line endings and in UTF-8. In modules, classes
+and forms a character that Windows-1252 does not have is an error; the code of
+`ThisWorkbook` and of sheets goes to Excel as Unicode. Until now a class
 with LF, as Git often checks it out, could arrive in Excel as an ordinary module, and an
 `ä` saved as UTF-8 arrived garbled. All files are checked before the workbook is changed.
 

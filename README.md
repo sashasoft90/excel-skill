@@ -128,9 +128,13 @@ Excel writes `.bas`, `.cls` and `.frm` in the code page of the workbook and with
 Linux export keeps the code page and writes LF, Git may change the line endings, and many
 editors save UTF-8. `import-vba` accepts all of it: when a file is not fit for Excel, it
 imports a temporary copy with CRLF and with UTF-8 converted to Windows-1252. The snapshot
-is not changed. All files are checked first; a character that Windows-1252 does not have
-is an error that names the module, and the workbook stays as it was. So are UTF-16 and a
-form without its `.frx`.
+is not changed. All files are checked first, and an error names the module and leaves the
+workbook as it was:
+
+- Modules, classes and forms: a character that Windows-1252 does not have is an error.
+- `ThisWorkbook` and sheet modules: the code goes to Excel as Unicode and is not checked
+  for that. Excel keeps what the code page of the machine has.
+- UTF-16, and a form whose `.frx` is missing, are errors.
 
 One limit: a file counts as UTF-8 when all of it is valid UTF-8. A short text in a Thai,
 Chinese or Korean code page can be that by chance. `import-vba` names every file it

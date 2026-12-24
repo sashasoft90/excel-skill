@@ -79,7 +79,8 @@ Rules for the edited files:
   to a sheet that exists.
 - **Encoding:** the export writes the code page of the workbook, Windows-1252 for Western
   European ones. Saving as UTF-8 is fine there: `import-vba` converts it. A character that
-  Windows-1252 does not have, such as `→` or an emoji, is an error, so do not add one. For
+  Windows-1252 does not have, such as `→` or an emoji, is an error in a module, class or
+  form and may be lost in `ThisWorkbook` or a sheet module, so do not add one. For
   another code page (Cyrillic, Greek, Japanese) keep the encoding of the file.
 - **Line endings do not matter.** `import-vba` gives Excel CRLF in any case.
 - **Forms are missing in a snapshot from Linux**; the export names them on stderr. Never

@@ -14,10 +14,28 @@ env:
 # builds are not reproducible, so rebuilding would change the checksum and break anything
 # that pinned it. Nothing is published unless both systems built and the whole CI is green.
 jobs:
+  # The version is in the binary and in every snapshot, so a candidate must not carry the
+  # version of the release.
+  version:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag and Cargo.toml agree
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+
   check:
+    needs: version
     uses: ./.github/workflows/ci.yml
 
   windows:
+    needs: version
     runs-on: windows-latest
 
     steps:
@@ -63,6 +81,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: version
     runs-on: ubuntu-latest
     env:
       # Static, so the binary does not depend on the glibc of the machine it runs on.

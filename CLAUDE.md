@@ -48,7 +48,7 @@ task import-vba WORKBOOK=.\MyWorkbook.xlsm INPUT=.\snapshot
 task accept-snapshot   # regenerate tests\expected after an intended format change
 ```
 
-Single test by name: `cargo test strips_vba_export_headers`.
+Single test by name: `cargo test every_line_ends_with_crlf`.
 
 ### Testing strategy
 
@@ -102,7 +102,8 @@ The asset names are fixed: both installers fetch by name from `releases/latest`.
 
 Steps for a release:
 
-1. Bump `version` in `Cargo.toml`.
+1. Bump `version` in `Cargo.toml`. A candidate has its own, `1.1.0-rc.1`; the release is a
+   commit that sets `1.1.0`. The workflow stops when tag and version differ.
 2. **Regenerate the golden snapshot** — `task accept-snapshot`. The version string
    lands in `workbook.json` as `generated_by`, so a bump makes `tests/golden.rs` fail
    until the snapshot is refreshed. The diff should be exactly that one line; if it is

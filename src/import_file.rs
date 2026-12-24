@@ -29,10 +29,11 @@ impl ImportFile {
             bail!("{} is missing, and the form needs it", resources.display());
         }
 
-        let converted = for_excel(&contents)?;
+        refuse_utf16(&contents)?;
+        let converted = with_crlf(&with_windows_encoding(&contents)?);
         if std::str::from_utf8(&contents).is_ok_and(|text| !text.is_ascii()) {
-            println!(
-                "{} is UTF-8 and is imported as Windows-1252.",
+            eprintln!(
+                "note: {} is UTF-8 and is imported as Windows-1252.",
                 source.display()
             );
         }
@@ -73,17 +74,33 @@ impl Drop for ImportFile {
     }
 }
 
-/// The code of a document module, which Excel takes as text. Goes through the same checks
-/// as a file, so that no kind of module accepts what another refuses.
+/// The code of a document module without the header `Export` wrote. Excel takes it as
+/// Unicode text, so unlike a file it may hold characters Windows-1252 does not have.
 pub fn read_code(source: &Path) -> Result<String> {
     let contents =
         fs::read(source).with_context(|| format!("Failed to read {}", source.display()))?;
-    Ok(decode_code(&for_excel(&contents)?))
+    refuse_utf16(&contents)?;
+    let contents = with_crlf(&contents);
+    let text = match std::str::from_utf8(&contents) {
+        Ok(text) => text.trim_start_matches('\u{FEFF}').to_string(),
+        Err(_) => WINDOWS_1252.decode(&contents).0.into_owned(),
+    };
+    strip_header(&text)
 }
 
-fn decode_code(windows_text: &[u8]) -> String {
-    let (text, _) = WINDOWS_1252.decode_without_bom_handling(windows_text);
-    text.into_owned()
+fn strip_header(text: &str) -> Result<String> {
+    let mut lines = text.lines().peekable();
+    lines.next_if(|line| line.starts_with("VERSION "));
+    if lines.next_if(|line| line.trim() == "BEGIN").is_some()
+        && !lines.any(|line| line.trim() == "END")
+    {
+        // Everything would count as header, and the module would end up empty.
+        bail!("its header has a BEGIN without an END");
+    }
+    let code: Vec<&str> = lines
+        .filter(|line| !line.starts_with("Attribute VB_"))
+        .collect();
+    Ok(code.join("\n").trim().to_string())
 }
 
 /// Whether this is a form that refers to a `.frx`, as in `OleObjectBlob = "Form1.frx":0000`.
@@ -96,15 +113,14 @@ fn names_resources(source: &Path, contents: &[u8]) -> bool {
             .any(|text| text.eq_ignore_ascii_case(b".frx\":"))
 }
 
-/// The one form in which every macro file reaches Excel.
-fn for_excel(contents: &[u8]) -> Result<Vec<u8>> {
+fn refuse_utf16(contents: &[u8]) -> Result<()> {
     if contents.contains(&0) {
         bail!(
             "the file is not text in UTF-8 or a Windows code page, but probably UTF-16. \
              Save it as UTF-8"
         );
     }
-    Ok(with_crlf(&with_windows_encoding(contents)?))
+    Ok(())
 }
 
 /// Turns UTF-8 into Windows-1252 and drops a byte order mark. Text that is not UTF-8 is in
@@ -147,7 +163,7 @@ fn with_crlf(text: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportFile, decode_code, for_excel, read_code, with_crlf, with_windows_encoding};
+    use super::{ImportFile, read_code, with_crlf, with_windows_encoding};
     use crate::snapshot_dir::create_work_folder;
     use std::fs;
 
@@ -185,31 +201,35 @@ mod tests {
     }
 
     #[test]
-    fn utf16_is_refused() {
-        let error = for_excel(b"\xFF\xFEx\0\r\0\n\0").unwrap_err();
-        assert!(error.to_string().contains("UTF-16"), "{error}");
-    }
-
-    #[test]
-    fn document_modules_follow_the_same_rules() {
+    fn the_code_of_a_document_module_is_read_from_any_text() {
         let folder = create_work_folder(&std::env::temp_dir()).unwrap();
         let file = folder.join("Sheet1.cls");
         let read = |contents: &[u8]| {
             fs::write(&file, contents).unwrap();
             read_code(&file)
         };
-        // CR alone made one line of the module, which then went as a header.
-        let text = read(b"VERSION 1.0 CLASS\rx = 1\r").unwrap();
-        assert_eq!(text, "VERSION 1.0 CLASS\r\nx = 1\r\n");
-        assert_eq!(read("' ä €".as_bytes()).unwrap(), "' ä €");
-        assert_eq!(read(b"' \xE4 \x80").unwrap(), "' ä €");
-        assert!(read("' →".as_bytes()).is_err());
-        assert!(read(b"x\0").is_err());
-        fs::remove_dir_all(folder).unwrap();
+        let header =
+            "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\nAttribute VB_Name = \"S\"\n";
+        let module = format!("{header}Option Explicit\nSub Test()\nEnd Sub\n");
+        for line_end in ["\n", "\r\n", "\r"] {
+            let text = module.replace('\n', line_end);
+            let code = read(text.as_bytes()).unwrap();
+            assert_eq!(code, "Option Explicit\nSub Test()\nEnd Sub", "{line_end:?}");
+        }
+        // An empty module is one that has only the header.
+        assert_eq!(read(header.as_bytes()).unwrap(), "");
+        assert!(read(b"VERSION 1.0 CLASS\nBEGIN\nx = 1\n").is_err());
 
-        // Every byte of Windows-1252 survives.
-        let all: Vec<u8> = (0x80..=0xFF).collect();
-        assert_eq!(for_excel(decode_code(&all).as_bytes()).unwrap(), all);
+        assert_eq!(read("' ä Лист →".as_bytes()).unwrap(), "' ä Лист →");
+        assert_eq!(read("\u{FEFF}' ä".as_bytes()).unwrap(), "' ä");
+        assert_eq!(read(b"' \xE4 \x80").unwrap(), "' ä €");
+        let error = read(b"\xFF\xFEx\0\r\0\n\0").unwrap_err();
+        assert!(error.to_string().contains("UTF-16"), "{error}");
+
+        let module = folder.join("Module1.bas");
+        fs::write(&module, b"\xFF\xFEx\0\r\0\n\0").unwrap();
+        assert!(ImportFile::prepare(&module).is_err());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
