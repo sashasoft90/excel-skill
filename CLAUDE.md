@@ -197,7 +197,7 @@ What `workbook_file.rs` cannot reproduce it refuses or reports on stderr:
 - **`VB_Base`, `VB_TemplateDerived` and `VB_Customizable`** are in the file, but
   `VBComponent.Export` leaves them out, so the reader does too.
 - **Source stays bytes in the project's code page.** That is what Excel writes and what it
-  expects on import; do not convert it to UTF-8.
+  expects on import; do not convert it to UTF-8. The import accepts UTF-8 as well.
 
 ## Traps
 
@@ -250,8 +250,9 @@ including what has already been ruled out. Read that before touching `.frx`.
 
 **Excel writes macro files with CRLF, `tests/expected` has LF.** Git normalized them on
 commit, so the repository never shows it. The Linux export writes LF, equal to what is
-committed. Importing LF files is the user's risk — a class can arrive as an ordinary
-module — which is why `README.md` recommends `eol=crlf` in `.gitattributes` for them.
+committed. Excel needs CRLF on import — with LF alone a class arrives as an ordinary
+module — and reads UTF-8 as ANSI, so `src/import_file.rs` hands it a temporary copy. Never pass a snapshot file to
+`VBComponents.Import` directly.
 
 **Importing VBA reorders `VBComponents`.** Non-document components are removed
 and re-imported, so they land at the end and `workbook.json`'s

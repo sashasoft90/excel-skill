@@ -119,24 +119,20 @@ that means:
 - **A very long name in a non-Latin script is refused.** Linux allows 255 bytes for a file
   name, which is about 125 Cyrillic letters; Windows allows more. The error names the
   column or query.
-- **Macro files are in the code page of the workbook**, not UTF-8 — on both systems. Keep
-  that encoding when you edit one.
+- **Macro files are in the code page of the workbook**, not UTF-8 — on both systems. For
+  Western European text you may save them as UTF-8 too; otherwise keep the encoding.
 
-### Line endings of macro files
+### Encoding and line endings of macro files
 
-Excel writes `.bas` and `.cls` with CRLF, the Linux export with LF. Excel also wants CRLF
-when it imports: with LF alone a class can arrive as an ordinary module. Let Git take care
-of both, with this in the `.gitattributes` of the repository that holds the snapshot:
+Excel writes `.bas`, `.cls` and `.frm` in the code page of the workbook and with CRLF. The
+Linux export keeps the code page and writes LF, Git may change the line endings, and many
+editors save UTF-8. `import-vba` accepts all of it: when a file is not fit for Excel, it
+imports a temporary copy with CRLF and with UTF-8 converted to Windows-1252. The snapshot
+is not changed. All files are checked first; a character that Windows-1252 does not have
+is an error that names the module, and the workbook stays as it was.
 
-```gitattributes
-*.bas text eol=crlf
-*.cls text eol=crlf
-*.frm text eol=crlf
-*.frx binary
-```
-
-Then there is no diff between the systems, and a checkout is always fit for `import-vba`.
-Do not copy a snapshot from Linux to Windows past Git.
+If Git shows whole macro files as changed after a change of machine, add `*.bas text`,
+`*.cls text`, `*.frm text` and `*.frx binary` to the `.gitattributes` of that repository.
 
 ### Importing into an open workbook
 

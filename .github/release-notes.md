@@ -8,8 +8,11 @@ refused; earlier versions deleted it.
 
 - **Windows:** requires Microsoft Excel, and **Trust access to the VBA project object
   model** enabled in Excel's Trust Center for anything that touches VBA.
-- **Linux:** x86_64, no other requirements. If macros go back to Excel from there, set the
-  [line endings in `.gitattributes`](https://github.com/sashasoft90/excel-skill#line-endings-of-macro-files).
+- **Linux:** x86_64, no other requirements.
+
+`import-vba` now accepts macro files with any line endings and in UTF-8. Until now a class
+with LF, as Git often checks it out, could arrive in Excel as an ordinary module, and an
+`ä` saved as UTF-8 arrived garbled. All files are checked before the workbook is changed.
 
 ### Install or update
 

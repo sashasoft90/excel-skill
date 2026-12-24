@@ -5,6 +5,8 @@ mod com;
 mod components;
 #[cfg(windows)]
 mod excel;
+#[cfg(any(windows, test))]
+mod import_file;
 #[cfg(any(not(windows), test))]
 mod mashup;
 #[cfg(any(not(windows), test))]

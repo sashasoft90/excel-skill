@@ -77,12 +77,11 @@ Rules for the edited files:
   The file starts like its neighbours: `Attribute VB_Name = "Module2"`, for a class also
   the `VERSION 1.0 CLASS` block. A `document_module` cannot be added this way, it belongs
   to a sheet that exists.
-- **Keep the encoding.** These files are in the code page of the workbook (Windows-1252
-  for Western European ones), not UTF-8. An editor that saves `ä` as UTF-8 breaks the text
-  in Excel. Check with `file` or `iconv`, and convert back before committing.
-- **Line endings have to be CRLF when Excel imports.** The Linux export writes LF; the
-  repository's `.gitattributes` should have `*.bas text eol=crlf`, the same for `*.cls`
-  and `*.frm`, and `*.frx binary`. Without that a class can arrive as an ordinary module.
+- **Encoding:** the export writes the code page of the workbook, Windows-1252 for Western
+  European ones. Saving as UTF-8 is fine there: `import-vba` converts it. A character that
+  Windows-1252 does not have, such as `→` or an emoji, is an error, so do not add one. For
+  another code page (Cyrillic, Greek, Japanese) keep the encoding of the file.
+- **Line endings do not matter.** `import-vba` gives Excel CRLF in any case.
 - **Forms are missing in a snapshot from Linux**; the export names them on stderr. Never
   write a `.frm` by hand or add a form to `workbook.json`: without its `.frx` the import
   fails after the old form was removed. If the snapshot has `.frm`/`.frx` files from

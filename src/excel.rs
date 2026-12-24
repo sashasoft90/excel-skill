@@ -16,6 +16,7 @@ use crate::com::{
 use crate::components::{
     DOCUMENT_MODULE, PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
 };
+use crate::import_file::ImportFile;
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
 const EXCEL_APPLICATION: &str = "Excel.Application";
@@ -177,12 +178,20 @@ pub fn import_vba_project(workbook_path: &Path, input_dir: &Path) -> Result<()> 
         );
     }
 
+    // Every file is checked before the first component is touched, so that a bad one does
+    // not leave the workbook half imported.
+    let components = manifest
+        .vba_components
+        .iter()
+        .map(|entry| ComponentToImport::load(input_dir, entry))
+        .collect::<Result<Vec<_>>>()?;
+
     let _com = ComGuard::init()?;
     let workbook = open_workbook_for_vba_import(workbook_path)?;
     let vb_project = get_vb_project(&workbook.workbook)?;
 
-    for component in &manifest.vba_components {
-        import_vba_component(&vb_project, input_dir, component)?;
+    for component in &components {
+        import_vba_component(&vb_project, component)?;
     }
 
     workbook.save()?;
@@ -284,34 +293,64 @@ fn get_vb_project(workbook: &IDispatch) -> Result<IDispatch> {
     )?)
 }
 
-fn import_vba_component(
-    vb_project: &IDispatch,
-    input_dir: &Path,
-    component_entry: &SnapshotVbaComponentEntry,
-) -> Result<()> {
-    let component_name = component_entry.name.trim();
-    let component_type = component_entry.component_type.trim();
-    let relative_path = component_entry.path.trim();
+/// A component whose file has been read and found fit for import.
+struct ComponentToImport<'a> {
+    name: &'a str,
+    component_type: &'a str,
+    source: Source,
+}
 
-    if component_name.is_empty() {
-        bail!("Invalid VBA component name in manifest entry");
-    }
-    if component_type.is_empty() {
-        bail!("Invalid VBA component type in manifest entry");
-    }
-    if relative_path.is_empty() {
-        bail!("Invalid VBA component path in manifest entry");
-    }
+enum Source {
+    /// The code of a document module, which is replaced in place.
+    Code(String),
+    File(ImportFile),
+}
 
-    let source_path = input_dir.join(manifest_relative_path(relative_path));
-    if !source_path.exists() {
-        bail!("VBA component file not found: {}", source_path.display());
-    }
+impl<'a> ComponentToImport<'a> {
+    fn load(input_dir: &Path, entry: &'a SnapshotVbaComponentEntry) -> Result<Self> {
+        let name = entry.name.trim();
+        let component_type = entry.component_type.trim();
+        let relative_path = entry.path.trim();
 
-    if component_type == "document_module" {
-        replace_document_module_code(vb_project, component_name, &source_path)?;
-        return Ok(());
+        if name.is_empty() {
+            bail!("Invalid VBA component name in manifest entry");
+        }
+        if component_type.is_empty() {
+            bail!("Invalid VBA component type in manifest entry");
+        }
+        if relative_path.is_empty() {
+            bail!("Invalid VBA component path in manifest entry");
+        }
+
+        let source_path = input_dir.join(manifest_relative_path(relative_path));
+        if !source_path.exists() {
+            bail!("VBA component file not found: {}", source_path.display());
+        }
+
+        let source = if component_type == "document_module" {
+            read_vba_source_text(&source_path)
+                .map(|text| Source::Code(strip_vba_export_metadata(&text)))
+        } else {
+            ImportFile::prepare(&source_path).map(Source::File)
+        };
+        Ok(Self {
+            name,
+            component_type,
+            source: source
+                .with_context(|| format!("Cannot import '{name}'; the workbook was not changed"))?,
+        })
     }
+}
+
+fn import_vba_component(vb_project: &IDispatch, component: &ComponentToImport) -> Result<()> {
+    let component_name = component.name;
+    let component_type = component.component_type;
+    let import_file = match &component.source {
+        Source::Code(code) => {
+            return replace_document_module_code(vb_project, component_name, code);
+        }
+        Source::File(file) => file,
+    };
 
     if let Some(existing_component) = find_vba_component(vb_project, component_name)? {
         let existing_type = to_i32(&get_property(&existing_component, "Type")?)?;
@@ -332,7 +371,8 @@ fn import_vba_component(
     }
 
     let vb_components = to_dispatch(&get_property(vb_project, "VBComponents")?)?;
-    let source_path_str = source_path
+    let source_path_str = import_file
+        .path()
         .to_str()
         .context("VBA component path is not valid UTF-8")?;
     call_method(&vb_components, "Import", vec![var_str(source_path_str)])?;
@@ -342,13 +382,12 @@ fn import_vba_component(
 fn replace_document_module_code(
     vb_project: &IDispatch,
     component_name: &str,
-    source_path: &Path,
+    source_code: &str,
 ) -> Result<()> {
     let component = find_vba_component(vb_project, component_name)?
         .with_context(|| format!("Document module not found in workbook: {component_name}"))?;
     let code_module = to_dispatch(&get_property(&component, "CodeModule")?)?;
 
-    let source_code = strip_vba_export_metadata(&read_vba_source_text(source_path)?);
     let line_count = to_i32(&get_property(&code_module, "CountOfLines")?)?;
 
     if line_count > 0 {
@@ -359,7 +398,7 @@ fn replace_document_module_code(
         )?;
     }
     if !source_code.is_empty() {
-        call_method(&code_module, "AddFromString", vec![var_str(&source_code)])?;
+        call_method(&code_module, "AddFromString", vec![var_str(source_code)])?;
     }
 
     Ok(())

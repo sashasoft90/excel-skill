@@ -133,9 +133,11 @@ impl WorkbookSources {
                 &mut seen_files,
             );
             let source = module.exported_source();
-            if module.component_type == DOCUMENT_MODULE
-                && !source.is_ascii()
-                && (project.code_page != 1252 || std::str::from_utf8(&source).is_ok())
+            // import-vba takes valid UTF-8 for UTF-8, and the code of a document module
+            // otherwise for Windows-1252.
+            if !source.is_ascii()
+                && (std::str::from_utf8(&source).is_ok()
+                    || module.component_type == DOCUMENT_MODULE && project.code_page != 1252)
             {
                 misread_on_import.push(module.name.as_str());
             }
@@ -160,7 +162,7 @@ impl WorkbookSources {
         }
         if !misread_on_import.is_empty() {
             eprintln!(
-                "warning: these document modules hold non-ASCII text in code page {}: {}.\n\
+                "warning: these modules hold non-ASCII text in code page {}: {}.\n\
                  warning: import-vba reads such files as UTF-8 or Windows-1252 and would garble that text.",
                 project.code_page,
                 misread_on_import.join(", ")

@@ -142,9 +142,9 @@ fn follow_link(output: &Path) -> Result<PathBuf> {
     Ok(output.to_path_buf())
 }
 
-/// Creates a folder nobody else has, beside the output so that renaming never crosses a
-/// file system.
-fn create_work_folder(parent: &Path) -> std::io::Result<PathBuf> {
+/// Creates a folder nobody else has. A snapshot needs it beside the output, so that
+/// renaming never crosses a file system.
+pub(crate) fn create_work_folder(parent: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(parent)?;
     loop {
         let random = RandomState::new().hash_one(parent) as u32;
