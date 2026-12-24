@@ -260,7 +260,7 @@ mod tests {
         assert!(work.join("new/ghost.txt").exists());
 
         fs::create_dir_all(work.join("old")).unwrap();
-        let old = work.join("old/snapshot");
+        let old = work.join("old").join("snapshot");
         fs::rename(&output, &old).unwrap();
         let [message] = leftovers(&root, &output).try_into().unwrap();
         let paths = format!("\"{}\" \"{}\"", old.display(), output.display());

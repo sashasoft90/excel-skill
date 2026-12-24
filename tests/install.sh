@@ -3,7 +3,7 @@
 #   sh tests/install.sh <path to excel-skill-cli>
 set -eu
 
-built=$1
+built=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 script=$(cd "$(dirname "$0")/.." && pwd)/install.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
