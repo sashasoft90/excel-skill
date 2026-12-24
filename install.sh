@@ -73,7 +73,7 @@ main() {
     esac
 
     mkdir -p "$install_dir" || fail "could not create $install_dir"
-    install_dir=$(cd "$install_dir" && pwd)
+    install_dir=$(CDPATH='' cd -- "$install_dir" && pwd)
     binary=$install_dir/excel-skill-cli
     [ ! -d "$binary" ] || fail "$binary is a directory."
 

@@ -86,12 +86,15 @@ impl Case {
         fs::create_dir_all(&self.output).unwrap();
         let earlier = self.output.join("earlier.txt");
         fs::write(&earlier, "kept").unwrap();
+        fs::write(self.output.join("workbook.json"), "{}").unwrap();
 
         let output = self.export();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.starts_with("Error: "), "{stderr}");
         assert!(earlier.exists(), "the earlier snapshot was deleted");
+        let beside = fs::read_dir(&self.root).unwrap().count();
+        assert_eq!(beside, 2, "something was left beside the snapshot");
         stderr
     }
 
@@ -296,6 +299,139 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
     );
 }
 
+fn part(name: &str) -> String {
+    let mut contents = String::new();
+    ZipArchive::new(File::open(fixture()).unwrap())
+        .unwrap()
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+    contents
+}
+
+#[test]
+fn an_output_that_contains_the_workbook_is_refused() {
+    let mut case = Case::with_parts("inside", &[]);
+    let before = fs::read(&case.workbook).unwrap();
+    for output in [
+        case.root.clone(),
+        case.workbook.clone(),
+        case.root.join("x/.."),
+    ] {
+        fs::create_dir_all(case.root.join("x")).unwrap();
+        case.output = output;
+        let refused = case.export();
+        assert_eq!(refused.status.code(), Some(1));
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert!(stderr.contains("the workbook is in it"), "{stderr}");
+        assert_eq!(fs::read(&case.workbook).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_folder_that_is_no_snapshot_is_not_replaced() {
+    let case = Case::with_parts("foreign", &[]);
+    fs::create_dir_all(&case.output).unwrap();
+    let notes = case.output.join("notes.txt");
+    fs::write(&notes, "mine").unwrap();
+    let refused = case.export();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8(refused.stderr)
+            .unwrap()
+            .contains("is not an earlier snapshot")
+    );
+    assert_eq!(fs::read_to_string(notes).unwrap(), "mine");
+}
+
+#[test]
+fn a_damaged_workbook_keeps_the_earlier_snapshot() {
+    let cut = |name: &str| {
+        let contents = part(name).into_bytes();
+        Some(contents[..contents.len() / 2].to_vec())
+    };
+    for (index, change) in [
+        ("xl/worksheets/sheet1.xml", cut("xl/worksheets/sheet1.xml")),
+        ("xl/worksheets/sheet1.xml", None),
+        ("xl/tables/table1.xml", cut("xl/tables/table1.xml")),
+        ("xl/workbook.xml", cut("xl/workbook.xml")),
+        ("xl/workbook.xml", None),
+        ("xl/sharedStrings.xml", None),
+        ("xl/styles.xml", None),
+        ("xl/_rels/workbook.xml.rels", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let stderr = Case::with_parts(&format!("damaged-{index}"), &[change]).export_refused();
+        assert!(
+            stderr.contains("book.xlsm") || stderr.contains("xl/"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_snapshot_with_forms_from_windows_is_not_replaced() {
+    let modules = [ascii_module("BaseClass", "UserForm1", "x\r\n")];
+    let project = vba_project(1252, NOT_LOCKED, &modules);
+    let case = Case::with_parts("windows-forms", &[(VBA_PART, Some(project))]);
+    fs::create_dir_all(case.output.join("macros")).unwrap();
+    fs::write(case.output.join("macros/UserForm1.frm"), "form").unwrap();
+    let stderr = case.export_refused();
+    assert!(
+        stderr.contains("holds UserForms exported on Windows"),
+        "{stderr}"
+    );
+    assert_eq!(case.files("macros"), ["UserForm1.frm"]);
+}
+
+#[test]
+fn a_file_name_too_long_for_the_system_is_named_in_the_error() {
+    let long = "Ж".repeat(130);
+    let table = part("xl/tables/table1.xml").replace("ColFormel", &long);
+    let case = Case::with_parts(
+        "long",
+        &[("xl/tables/table1.xml", Some(table.into_bytes()))],
+    );
+    assert!(case.export_refused().contains(&format!("column '{long}'")));
+
+    let queries = data_mashup(&format!("section S; shared {long} = 1;"));
+    let case = Case::with_parts("long-query", &[(QUERY_PART, Some(queries))]);
+    assert!(case.export_refused().contains(&format!("query '{long}'")));
+}
+
+#[test]
+fn text_that_import_would_misread_is_reported() {
+    let module = |source| TestModule {
+        kind: "Document",
+        name: "Sheet1",
+        name_bytes: b"Sheet1",
+        source,
+    };
+    for (index, (source, reported)) in [(&b"' \xE4\r\n"[..], false), (b"' \xC3\xA4\r\n", true)]
+        .into_iter()
+        .enumerate()
+    {
+        let project = vba_project(1252, NOT_LOCKED, &[module(source)]);
+        let case = Case::with_parts(&format!("misread-{index}"), &[(VBA_PART, Some(project))]);
+        assert_eq!(case.export_ok().contains("garble"), reported);
+    }
+}
+
+#[test]
+fn comments_between_queries_are_reported() {
+    let section = "section Section1; shared A = 1 /* kept */; // note\r\nshared B = 2;";
+    let case = Case::with_parts("comments", &[(QUERY_PART, Some(data_mashup(section)))]);
+    assert!(case.export_ok().contains("comments between"));
+    assert_eq!(
+        fs::read_to_string(case.output.join("power_query/A.pq")).unwrap(),
+        "1 /* kept */\n"
+    );
+}
+
 #[test]
 fn a_locked_project_is_refused() {
     let project = vba_project(1252, LOCKED, &[ascii_module("Module", "Secret", "x\r\n")]);
@@ -393,13 +529,7 @@ fn several_queries_are_all_exported() {
 #[test]
 fn a_workbook_without_macros_or_queries_exports() {
     let rels = "xl/_rels/workbook.xml.rels";
-    let mut original = String::new();
-    ZipArchive::new(File::open(fixture()).unwrap())
-        .unwrap()
-        .by_name(rels)
-        .unwrap()
-        .read_to_string(&mut original)
-        .unwrap();
+    let original = part(rels);
     // Dropping the relationship is what makes the project absent rather than missing.
     let without_vba = original.replace("relationships/vbaProject", "relationships/none");
     assert_ne!(original, without_vba);

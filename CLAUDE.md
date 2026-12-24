@@ -109,11 +109,13 @@ Steps for a release:
    not, something else changed and needs review.
 3. Commit, tag `vX.Y.Z`, push the tag.
 
-Two things the workflow deliberately does:
+Things the workflow deliberately does:
 
 - **Each binary is built once** and every asset reuses that same file. Rust builds are
   not reproducible, so rebuilding would change the checksum and break anything that
   pinned it.
+- **It runs the whole CI first**: `ci.yml` is called as a job, and nothing is published
+  when it is red.
 - **A last job publishes**, after both builds succeeded, because only there are all files
   present for `SHA256SUMS`. `install.ps1` hashes through .NET, not `Get-FileHash`: that
   cmdlet lives in a module and a restricted PowerShell can be missing it.
@@ -168,7 +170,7 @@ snapshot\
     <TableName>\<Column>.txt  # one calculated-column formula per file
 ```
 
-The output directory is **recreated on every run** (`recreate_directory`) — that is deliberate, so items deleted in Excel disappear from Git too. Don't change it to a merge/update strategy.
+The output directory is **replaced as a whole on every run** — that is deliberate, so items deleted in Excel disappear from Git too. `src/snapshot_dir.rs` writes the new one beside the old one and swaps them only when it is complete; nothing else may delete or write into the output directory. Don't change it to a merge/update strategy.
 
 ### VBA import semantics
 
@@ -182,12 +184,12 @@ The output directory is **recreated on every run** (`recreate_directory`) — th
 
 ### Reading VBA without Excel
 
-What `workbook_file.rs` cannot reproduce it refuses or reports on stderr, and it reads
-everything before the old snapshot is deleted:
+What `workbook_file.rs` cannot reproduce it refuses or reports on stderr:
 
 - **UserForms** get no file and no manifest entry. `import-vba` removes the old form
   before it imports the new one, so a `.frm` without a valid `.frx` destroys the form.
-  Never write one to make the snapshot look complete.
+  Never write one to make the snapshot look complete. An existing snapshot with form
+  files is not replaced.
 - **A locked project is an error**, although the source is readable in the file: Excel
   refuses it on Windows, and the lock is somebody's decision.
 - **`VB_Base`, `VB_TemplateDerived` and `VB_Customizable`** are in the file, but

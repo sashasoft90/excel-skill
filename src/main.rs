@@ -11,6 +11,7 @@ mod mashup;
 mod ovba;
 mod package;
 mod skill;
+mod snapshot_dir;
 #[cfg(not(windows))]
 mod workbook_file;
 
@@ -24,10 +25,11 @@ use clap::{Parser, Subcommand};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
+use snapshot_dir::SnapshotDir;
 use umya_spreadsheet::helper::date::excel_to_date_time_object;
 use umya_spreadsheet::reader::xlsx;
 use umya_spreadsheet::structs::EnumTrait;
-use umya_spreadsheet::structs::{Cell, CellRawValue, Table, Worksheet};
+use umya_spreadsheet::structs::{Cell, CellRawValue, Spreadsheet, Table, Worksheet};
 
 /// Characters Windows forbids in file names, plus control characters.
 static INVALID_FILENAME_CHARS: LazyLock<Regex> =
@@ -97,7 +99,7 @@ struct Cli {
 enum Commands {
     /// Export a workbook into a folder of diff-friendly files.
     ///
-    /// The output folder is recreated from scratch on every run, so items deleted in
+    /// The output folder is replaced as a whole on every run, so items deleted in
     /// Excel disappear from Git too — keep nothing of your own in it. The workbook is
     /// read from disk and never modified, so save it in Excel first. On Windows this needs
     /// Microsoft Excel; elsewhere everything is read from the file, without UserForms.
@@ -328,21 +330,18 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         bail!("Workbook not found: {}", workbook_path.display());
     }
 
-    // Also before the directory is recreated: a workbook that cannot be read must not
-    // cost the user the previous snapshot.
+    let snapshot = SnapshotDir::create(workbook_path, output_dir)?;
     #[cfg(not(windows))]
     let sources = workbook_file::WorkbookSources::read(workbook_path)?;
-
-    // Must happen before the directory is recreated — that destroys the evidence.
-    warn_on_format_change(output_dir);
-    recreate_directory(output_dir)?;
-
-    let mut workbook = xlsx::read(workbook_path)
-        .with_context(|| format!("Failed to read {}", workbook_path.display()))?;
-    workbook.read_sheet_collection();
-
+    #[cfg(not(windows))]
+    sources.refuse_to_drop_forms(output_dir)?;
+    let workbook = read_spreadsheet(workbook_path)?;
     // Read the package itself for what umya cannot report; see the `package` module.
     let parts = package::read(workbook_path)?;
+
+    // From here on everything goes into the new folder.
+    let previous_dir = output_dir;
+    let output_dir = snapshot.path();
 
     let sheet_names: Vec<String> = workbook
         .get_sheet_collection()
@@ -417,7 +416,25 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
     }
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
-    Ok(())
+    // Must happen before the old snapshot is replaced — that destroys the evidence.
+    warn_on_format_change(previous_dir);
+    snapshot.replace_previous()
+}
+
+/// umya panics on many kinds of damage instead of returning an error.
+fn read_spreadsheet(workbook_path: &Path) -> Result<Spreadsheet> {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(|| {
+        let mut workbook = xlsx::read(workbook_path)?;
+        workbook.read_sheet_collection();
+        anyhow::Ok(workbook)
+    });
+    std::panic::set_hook(hook);
+
+    result
+        .unwrap_or_else(|_| bail!("the workbook is damaged"))
+        .with_context(|| format!("Failed to read {}", workbook_path.display()))
 }
 
 /// Warns when the folder already holds a snapshot written in a different format.
@@ -445,18 +462,6 @@ fn warn_on_format_change(output_dir: &Path) {
              warning: the resulting diff is a one-time format change, not necessarily a change to the workbook."
         );
     }
-}
-
-fn recreate_directory(path: &Path) -> Result<()> {
-    if path.exists() {
-        if path.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
-        }
-    }
-    fs::create_dir_all(path)?;
-    Ok(())
 }
 
 /// Defined names come straight from `xl/workbook.xml` rather than from umya, which
@@ -668,7 +673,14 @@ fn serialize_table(
             let relative_formula_path = format!("{table_folder_name}/{file_name}");
             // Multi-line calculated formulas carry leading whitespace and CRLF.
             let formula_text = normalize_newlines(formula);
-            write_text(&sheet_dir.join(&relative_formula_path), formula_text.trim())?;
+            write_text(&sheet_dir.join(&relative_formula_path), formula_text.trim()).with_context(
+                || {
+                    format!(
+                        "Cannot write column '{column_name}' of table '{}'",
+                        table.get_name()
+                    )
+                },
+            )?;
             columns.insert(column_name.clone(), Value::String(relative_formula_path));
 
             let column_overrides =

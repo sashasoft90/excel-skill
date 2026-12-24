@@ -4,7 +4,7 @@
 //! holding base64, which holds a zip, which holds `Formulas/Section1.m` — an M section
 //! document with one `shared` member per query.
 
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
@@ -14,6 +14,9 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
 
+use crate::package::read_limited;
+
+const SECTION_LIMIT: u64 = 64 << 20;
 const SECTION_PATH: &str = "Formulas/Section1.m";
 
 #[derive(Debug, PartialEq)]
@@ -45,12 +48,10 @@ pub fn read_custom_xml(part: &[u8]) -> Result<Option<Vec<Query>>> {
     let package = data[8..].get(..length).context("unexpected end of data")?;
     let mut package = ZipArchive::new(Cursor::new(package)).context("invalid inner package")?;
 
-    let mut section = Vec::new();
-    package
+    let section = package
         .by_name(SECTION_PATH)
-        .with_context(|| format!("no {SECTION_PATH}"))?
-        .read_to_end(&mut section)
-        .context("the queries are damaged")?;
+        .with_context(|| format!("no {SECTION_PATH}"))?;
+    let section = read_limited(section, SECTION_LIMIT).context("the queries are damaged")?;
     let section = String::from_utf8(section).context("the queries are not valid UTF-8")?;
 
     parse_section(section.trim_start_matches('\u{FEFF}')).map(Some)
@@ -103,27 +104,33 @@ fn parse_section(document: &str) -> Result<Vec<Query>> {
     );
 
     let mut queries = Vec::new();
+    let mut skipped_comment = false;
     while let Some(member) = scanner.until(b';')? {
-        queries.push(parse_member(member)?);
+        queries.push(parse_member(member, &mut skipped_comment)?);
     }
-    scanner.skip_blank()?;
+    skipped_comment |= scanner.skip_blank()?;
+    if skipped_comment {
+        eprintln!(
+            "warning: comments between the Power Query queries belong to no query and are not in the snapshot."
+        );
+    }
     ensure!(scanner.rest.is_empty(), "the last query is incomplete");
     Ok(queries)
 }
 
 /// Parses `[ Description = "..." ] shared Name = expression`.
-fn parse_member(member: &str) -> Result<Query> {
+fn parse_member(member: &str, skipped_comment: &mut bool) -> Result<Query> {
     let mut scanner = Scanner { rest: member };
-    scanner.skip_blank()?;
+    *skipped_comment |= scanner.skip_blank()?;
     if scanner.rest.starts_with('[') {
         scanner.skip_record()?;
-        scanner.skip_blank()?;
+        *skipped_comment |= scanner.skip_blank()?;
     }
     if let Some(rest) = scanner.rest.strip_prefix("shared")
         && rest.starts_with(|next: char| next.is_whitespace() || matches!(next, '#' | '/'))
     {
         scanner.rest = rest;
-        scanner.skip_blank()?;
+        *skipped_comment |= scanner.skip_blank()?;
     }
 
     let name = if scanner.rest.starts_with("#\"") {
@@ -140,7 +147,7 @@ fn parse_member(member: &str) -> Result<Query> {
     };
     ensure!(!name.is_empty(), "a query has no name");
 
-    scanner.skip_blank()?;
+    *skipped_comment |= scanner.skip_blank()?;
     let formula = scanner
         .rest
         .strip_prefix('=')
@@ -189,12 +196,15 @@ impl<'a> Scanner<'a> {
         Ok(None)
     }
 
-    fn skip_blank(&mut self) -> Result<()> {
+    /// Skips blanks and comments; says whether there was a comment.
+    fn skip_blank(&mut self) -> Result<bool> {
+        let mut comment = false;
         loop {
             self.rest = self.rest.trim_start();
             if !self.rest.starts_with("//") && !self.rest.starts_with("/*") {
-                return Ok(());
+                return Ok(comment);
             }
+            comment = true;
             self.token()?;
         }
     }
@@ -228,32 +238,40 @@ fn text_length(body: &str) -> Result<usize> {
     }
 }
 
-/// Resolves the escapes of a quoted identifier: `""`, `#(lf)`, `#(#)`, `#(00E4)`.
+/// Resolves the escapes of a quoted identifier: `""`, `#(lf)`, `#(#)`, `#(00E4)`. A
+/// character beyond 16 bits may come as two escapes, so UTF-16 units are collected.
 fn unescape(body: &str) -> Result<String> {
     let body = body.replace("\"\"", "\"");
-    let mut text = String::new();
+    let mut units: Vec<u16> = Vec::new();
     let mut rest = body.as_str();
 
     while let Some(position) = rest.find("#(") {
-        text.push_str(&rest[..position]);
+        units.extend(rest[..position].encode_utf16());
         let escape = &rest[position + 2..];
         let end = escape.find(')').context("unterminated escape")?;
         for code in escape[..end].split(',') {
-            text.push(match code.trim() {
+            let character = match code.trim() {
                 "cr" => '\r',
                 "lf" => '\n',
                 "tab" => '\t',
                 "#" => '#',
-                hex => u32::from_str_radix(hex, 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .with_context(|| format!("unknown escape #({hex})"))?,
-            });
+                hex => {
+                    let value = u32::from_str_radix(hex, 16).ok();
+                    if let Some(unit) = value.and_then(|value| u16::try_from(value).ok()) {
+                        units.push(unit);
+                        continue;
+                    }
+                    value
+                        .and_then(char::from_u32)
+                        .with_context(|| format!("unknown escape #({hex})"))?
+                }
+            };
+            units.extend(character.encode_utf16(&mut [0; 2]).iter());
         }
         rest = &escape[end + 1..];
     }
-    text.push_str(rest);
-    Ok(text)
+    units.extend(rest.encode_utf16());
+    String::from_utf16(&units).context("a query name is not valid UTF-16")
 }
 
 #[cfg(test)]
@@ -285,6 +303,10 @@ mod tests {
             ]
         );
         assert_eq!(parse_section("section Section1;").unwrap(), []);
+        assert_eq!(
+            parse_section("section S; shared #\"#(D83D)#(DE00) #(0001F600)\" = 1;").unwrap(),
+            [query("😀 😀", "1")]
+        );
     }
 
     #[test]
@@ -299,6 +321,7 @@ mod tests {
             "section S; [ a = 1 shared A = 1;",
             "section S; ] shared A = 1;",
             "section S; shared #\"#(nope)\" = 1;",
+            "section S; shared #\"#(D83D)\" = 1;",
         ] {
             assert!(parse_section(bad).is_err(), "{bad:?}");
         }

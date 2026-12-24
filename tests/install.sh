@@ -50,4 +50,8 @@ check 'a refused update keeps the old binary' cmp "$work/old" "$binary"
 echo >"$release/SHA256SUMS"
 check 'fails without a checksum' refuses sh "$script" --dir "$target"
 check 'fails on an unknown option' refuses sh "$script" --nonsense
+cp "$built" "$release/$asset"
+(cd "$release" && sha256sum "$asset" >SHA256SUMS)
+mkdir -p "$work/elsewhere/bin"
+check 'a relative folder ignores CDPATH' prints "to $work/project/bin." env CDPATH="$work/elsewhere" sh "$script" --dir bin
 check 'leaves no temporary files' no_leftovers

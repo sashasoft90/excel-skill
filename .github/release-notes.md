@@ -2,6 +2,10 @@
 the same snapshot as on Windows. UserForms are left out there, with a warning, and
 `import-vba` still needs Windows. The snapshot format and the command line are unchanged.
 
+**Safer on both systems:** a failed export leaves the previous snapshot as it was. An output
+folder that contains the workbook, or that has content but no `workbook.json`, is now
+refused; earlier versions deleted it.
+
 - **Windows:** requires Microsoft Excel, and **Trust access to the VBA project object
   model** enabled in Excel's Trust Center for anything that touches VBA.
 - **Linux:** x86_64, no other requirements. If macros go back to Excel from there, set the

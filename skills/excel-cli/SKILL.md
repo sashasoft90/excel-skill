@@ -85,8 +85,8 @@ Rules for the edited files:
   and `*.frm`, and `*.frx binary`. Without that a class can arrive as an ordinary module.
 - **Forms are missing in a snapshot from Linux**; the export names them on stderr. Never
   write a `.frm` by hand or add a form to `workbook.json`: without its `.frx` the import
-  fails after the old form was removed. If the committed snapshot has `.frm`/`.frx` files
-  from Windows, do not commit a Linux export over it, that would delete them.
+  fails after the old form was removed. If the snapshot has `.frm`/`.frx` files from
+  Windows, the export refuses to replace it: export into another folder to look at it.
 
 ## The one-way rule — read this before editing anything
 
@@ -109,7 +109,8 @@ only to *find* what needs changing.
 Two more consequences:
 
 - `export` recreates the output folder from scratch every run. Never keep anything
-  of your own in it.
+  of your own in it. A folder that contains the workbook, or that has content but no
+  `workbook.json`, is refused; a failed export leaves the old snapshot unchanged.
 - `export` reads the workbook **from disk**, so unsaved changes in an open Excel are
   not captured. Ask the user to save first.
 

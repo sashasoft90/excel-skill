@@ -14,12 +14,11 @@ use crate::com::{
     var_i32, var_str,
 };
 use crate::components::{
-    PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
+    DOCUMENT_MODULE, PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
 };
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
 const EXCEL_APPLICATION: &str = "Excel.Application";
-const VBEXT_DOCUMENT_MODULE: i32 = 100;
 /// Prefix `Path::canonicalize` adds on Windows.
 const VERBATIM_PREFIX: &str = r"\\?\";
 
@@ -316,7 +315,7 @@ fn import_vba_component(
 
     if let Some(existing_component) = find_vba_component(vb_project, component_name)? {
         let existing_type = to_i32(&get_property(&existing_component, "Type")?)?;
-        if existing_type == VBEXT_DOCUMENT_MODULE {
+        if existing_type == DOCUMENT_MODULE {
             bail!(
                 "Cannot replace document module '{}' with imported component type '{}'.",
                 component_name,

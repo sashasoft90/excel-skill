@@ -109,13 +109,16 @@ that means:
 
 - **UserForms are left out.** A form needs its binary `.frx`, which only Excel can write,
   and a `.frm` without it breaks the form on import. The export names the forms it left
-  out. `import-vba` does not touch them, so the workbook keeps them — but do not commit
-  such a snapshot over one from Windows, because that deletes the files of the forms.
+  out. `import-vba` does not touch them, so the workbook keeps them. A snapshot from
+  Windows that holds the files of forms is not replaced: export into another folder.
 - **A project locked with a password is refused**, as it is on Windows. So are workbooks
   that need a password to open, and damaged ones. The previous snapshot stays in place.
 - **A workbook without macros gets an empty `macros/`.** Excel on Windows invents an empty
   module for the workbook and for each sheet of such a file, named in the language of the
   installation; the file itself contains none.
+- **A very long name in a non-Latin script is refused.** Linux allows 255 bytes for a file
+  name, which is about 125 Cyrillic letters; Windows allows more. The error names the
+  column or query.
 - **Macro files are in the code page of the workbook**, not UTF-8 — on both systems. Keep
   that encoding when you edit one.
 
@@ -169,7 +172,10 @@ excel_snapshot\
 ## Notes
 
 - The exporter recreates the output folder on every run, so items deleted in Excel
-  disappear from Git too.
+  disappear from Git too. The new snapshot takes the place of the old one only when it
+  is complete, so a failed export changes nothing.
+- An output folder that contains the workbook, or that has content but no `workbook.json`,
+  is refused, because replacing it would delete your files.
 - Table columns with calculated formulas are stored as separate `.txt` files;
   non-formula cells inside such a column are recorded as `overrides` in
   `tables.json`.

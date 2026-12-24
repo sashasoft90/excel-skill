@@ -25,6 +25,8 @@ const NOT_EXPORTED: [&[u8]; 3] = [
 const CLASS_HEADER: &[u8] = b"VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1  'True\nEND\n";
 
 const CHUNK_SIZE: usize = 4096;
+/// More than the editor accepts for one module: 65,534 lines of 1,023 characters.
+const SOURCE_LIMIT: usize = 64 << 20;
 
 pub struct Project {
     pub code_page: u16,
@@ -359,7 +361,9 @@ fn decompress(container: &[u8]) -> Result<Vec<u8>> {
         .context("missing compression signature")?;
     let mut output = Vec::new();
 
-    while !data.is_empty() {
+    // Some writers pad the stream; a chunk never starts with two zero bytes.
+    while data.iter().any(|byte| *byte != 0) {
+        ensure!(output.len() < SOURCE_LIMIT, "it unpacks to more than 64 MB");
         let header = take_u16(&mut data)?;
         ensure!(header & 0x7000 == 0x3000, "bad chunk signature");
         // The stored size covers the two header bytes, minus three.
@@ -408,7 +412,7 @@ fn decompress_chunk(chunk: &mut &[u8], output: &mut Vec<u8>) -> Result<()> {
 mod tests {
     use std::io::{Cursor, Read};
 
-    use super::{Module, decompress, decrypt, read_project};
+    use super::{Directory, Module, ProjectSettings, decompress, decrypt, read_project};
     use crate::components::{CLASS_MODULE, STANDARD_MODULE, component_suffix};
 
     fn exported(component_type: i32, source: &str) -> String {
@@ -443,6 +447,60 @@ mod tests {
         ] {
             assert!(decompress(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn chunks_may_be_uncompressed_but_not_endless() {
+        let mut container = vec![0x01, 0xFF, 0x3F];
+        container.extend([b'x'; 4096]);
+        assert_eq!(decompress(&container).unwrap(), [b'x'; 4096]);
+
+        // Six bytes that unpack to 4096, over and over.
+        let bomb = [0x03, 0xB0, 0x02, b'a', 0xFC, 0x0F].repeat(16_385);
+        let error = decompress(&[&[0x01], bomb.as_slice()].concat()).unwrap_err();
+        assert!(error.to_string().contains("more than 64 MB"), "{error}");
+    }
+
+    #[test]
+    fn only_zero_bytes_may_follow_the_container() {
+        let padded = |rest: &[u8]| decompress(&[b"\x01\x01\xB0\x00a", rest].concat());
+        assert_eq!(padded(&[0; 5]).unwrap(), b"a");
+        assert!(padded(b"\0\0x").is_err());
+        assert!(padded(b"x").is_err());
+    }
+
+    #[test]
+    fn either_protection_value_locks() {
+        let locked = |text: &str| ProjectSettings::parse(text.as_bytes()).is_locked();
+        // Seed 0; the data is a state of 1 for CMG and a visibility of 0 for GC.
+        assert!(!locked("Name=\"x\"").unwrap());
+        assert!(
+            !locked("CMG=\"ABA966FFEB03EB03EB03EB03\"\r\nGC=\"BDBF7005708F718F7170\"").unwrap()
+        );
+        assert!(locked(&format!("CMG=\"{}\"", obfuscate(&[1, 0, 0, 0]))).unwrap());
+        assert!(locked(&format!("GC=\"{}\"", obfuscate(&[0]))).unwrap());
+    }
+
+    fn obfuscate(data: &[u8]) -> String {
+        let mut encrypted = vec![0u8, 2, 0];
+        let mut previous = 0u8;
+        for plain in [data.len() as u8, 0, 0, 0].iter().chain(data) {
+            let mask = encrypted[encrypted.len() - 2].wrapping_add(previous);
+            encrypted.push(plain ^ mask);
+            previous = *plain;
+        }
+        encrypted.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    #[test]
+    fn a_name_without_utf16_uses_the_code_page() {
+        let text = |code_page, bytes: &[u8]| {
+            let modules = Vec::new();
+            Directory { code_page, modules }.text(&[], bytes)
+        };
+        assert_eq!(text(1251, b"\xCB1").unwrap(), "Л1");
+        assert_eq!(text(437, b"Module1").unwrap(), "Module1");
+        assert!(text(437, b"\x84").is_err());
     }
 
     #[test]

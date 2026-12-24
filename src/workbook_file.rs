@@ -22,16 +22,15 @@ use crate::components::{
 };
 use crate::mashup::{self, Query};
 use crate::ovba::{self, Project};
-use crate::package::attribute;
+use crate::package::{attribute, read_limited};
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
+/// Far above any real VBA project or set of queries.
+const PART_LIMIT: u64 = 256 << 20;
 /// How a compound file starts. A workbook that is one is either encrypted or a `.xls`.
 const COMPOUND_FILE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// What Excel automation would have been asked for, already read into memory.
-///
-/// Reading is separate from writing so that a workbook that cannot be read is refused
-/// before the previous snapshot is deleted.
 pub struct WorkbookSources {
     project: Option<Project>,
     queries: Vec<Query>,
@@ -76,6 +75,34 @@ impl WorkbookSources {
         Ok(Self { project, queries })
     }
 
+    /// Refuses to replace a snapshot from Windows that holds the files of this workbook's
+    /// forms: they cannot be written again here.
+    pub fn refuse_to_drop_forms(&self, output_dir: &Path) -> Result<()> {
+        let has_forms = self
+            .project
+            .iter()
+            .flat_map(|project| &project.modules)
+            .any(|module| module.component_type == FORM);
+        let Ok(entries) = fs::read_dir(output_dir.join("macros")) else {
+            return Ok(());
+        };
+        let holds_forms = entries.flatten().any(|entry| {
+            let extension = entry
+                .path()
+                .extension()
+                .map(|text| text.to_ascii_lowercase());
+            extension.is_some_and(|text| text == "frm" || text == "frx")
+        });
+        if has_forms && holds_forms {
+            bail!(
+                "{} holds UserForms exported on Windows, and only Excel can write those files. \
+                 Export into another folder, or export on Windows.",
+                output_dir.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Writes `macros\`; returns the `vba_components` of the manifest.
     pub fn export_vba_components(&self, output_dir: &Path) -> Result<Vec<Value>> {
         let macros_dir = output_dir.join("macros");
@@ -104,13 +131,14 @@ impl WorkbookSources {
             );
             let source = module.exported_source();
             if module.component_type == DOCUMENT_MODULE
-                && project.code_page != 1252
                 && !source.is_ascii()
+                && (project.code_page != 1252 || std::str::from_utf8(&source).is_ok())
             {
                 misread_on_import.push(module.name.as_str());
             }
             // Bytes, not text: the source is in the project's code page, like Excel's.
-            fs::write(macros_dir.join(&file_name), source)?;
+            fs::write(macros_dir.join(&file_name), source)
+                .with_context(|| format!("Cannot write module '{}'", module.name))?;
 
             exported.push(serde_json::to_value(VbaComponentEntry {
                 name: module.name.clone(),
@@ -123,15 +151,14 @@ impl WorkbookSources {
             eprintln!(
                 "warning: UserForms are not in this snapshot: {}.\n\
                  warning: only Excel can write the .frx file a form needs. import-vba leaves these forms\n\
-                 warning: as they are in the workbook. Export on Windows to have them in the snapshot;\n\
-                 warning: do not commit this snapshot over one from Windows, that would delete their files.",
+                 warning: as they are in the workbook. Export on Windows to have them in the snapshot.",
                 forms.join(", ")
             );
         }
         if !misread_on_import.is_empty() {
             eprintln!(
                 "warning: these document modules hold non-ASCII text in code page {}: {}.\n\
-                 warning: import-vba reads such files as Windows-1252 and would garble that text.",
+                 warning: import-vba reads such files as UTF-8 or Windows-1252 and would garble that text.",
                 project.code_page,
                 misread_on_import.join(", ")
             );
@@ -149,7 +176,8 @@ impl WorkbookSources {
         for query in &self.queries {
             let file_name =
                 uniquify_filename(make_safe_filename(&query.name, ".pq"), &mut seen_files);
-            write_text(&power_query_dir.join(&file_name), &query.formula)?;
+            write_text(&power_query_dir.join(&file_name), &query.formula)
+                .with_context(|| format!("Cannot write query '{}'", query.name))?;
             exported.push(serde_json::to_value(PowerQueryEntry {
                 name: query.name.clone(),
                 path: format!("power_query/{file_name}"),
@@ -161,16 +189,14 @@ impl WorkbookSources {
 
 /// Reads one part, or `None` when the package has no such part.
 fn read_part(archive: &mut ZipArchive<File>, name: &str) -> Result<Option<Vec<u8>>> {
-    let mut entry = match archive.by_name(name) {
+    let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(ZipError::FileNotFound) => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("Failed to read {name}")),
     };
-    let mut contents = Vec::new();
-    entry
-        .read_to_end(&mut contents)
-        .with_context(|| format!("Failed to read {name}"))?;
-    Ok(Some(contents))
+    read_limited(entry, PART_LIMIT)
+        .map(Some)
+        .with_context(|| format!("Failed to read {name}"))
 }
 
 /// The part name of the VBA project, found by relationship type as Excel does.
