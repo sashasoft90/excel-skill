@@ -12,9 +12,11 @@ refused; earlier versions deleted it.
 
 `import-vba` now accepts macro files with any line endings and in UTF-8. In modules, classes
 and forms a character that Windows-1252 does not have is an error; the code of
-`ThisWorkbook` and of sheets goes to Excel as Unicode. Until now a class
-with LF, as Git often checks it out, could arrive in Excel as an ordinary module, and an
-`ä` saved as UTF-8 arrived garbled. All files are checked before the workbook is changed.
+`ThisWorkbook` and of sheets goes to Excel as Unicode. Until now a class with LF, as Git
+often checks it out, could arrive in Excel as an ordinary module, and an `ä` saved as UTF-8
+could arrive garbled. All files are checked before the workbook is changed. This part is
+covered by automated tests only and has not been run with Excel yet: keep a copy of the
+workbook, and please report what goes wrong.
 
 ### Install or update
 
