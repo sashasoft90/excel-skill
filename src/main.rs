@@ -10,7 +10,6 @@ mod excel;
 mod import_file;
 #[cfg(any(not(windows), test))]
 mod mashup;
-#[cfg(any(not(windows), test))]
 mod ovba;
 mod package;
 mod ranges;
@@ -355,17 +354,45 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
         manifest.vba_components = com_artifacts.vba_components;
         manifest.power_queries = com_artifacts.power_queries;
+        export_vba_project(workbook_path, output_dir);
     }
     #[cfg(not(windows))]
     {
         manifest.vba_components = sources.export_vba_components(output_dir)?;
         manifest.power_queries = sources.export_power_queries(output_dir)?;
+        if let Some(project) = &sources.project {
+            details::export_vba_project(project, output_dir)?;
+        }
     }
 
     write_json(&output_dir.join("workbook.json"), &manifest)?;
     // Must happen before the old snapshot is replaced — that destroys the evidence.
     warn_on_format_change(previous_dir);
     snapshot.replace_previous()
+}
+
+/// References and the code of forms, from the file as on Linux. Excel has exported the
+/// modules already, so a project this reader does not understand is no reason to fail.
+#[cfg(windows)]
+fn export_vba_project(workbook_path: &Path, output_dir: &Path) {
+    let export = || -> Result<()> {
+        let mut package = package::Package::open(workbook_path)?;
+        let part = package
+            .relationships(package::WORKBOOK_PART)?
+            .into_iter()
+            .find(|relationship| relationship.kind == "vbaProject");
+        let Some(part) = part else { return Ok(()) };
+        let bytes = package
+            .bytes(&part.target)?
+            .with_context(|| format!("{} is missing", part.target))?;
+        details::export_vba_project(&ovba::read_project(bytes)?, output_dir)
+    };
+    if let Err(error) = export() {
+        eprintln!(
+            "warning: the references of the VBA project and the code of its forms are not in \
+             this snapshot: {error:#}"
+        );
+    }
 }
 
 /// Exports all that is read from the file itself on every system.

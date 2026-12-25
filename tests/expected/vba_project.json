@@ -1,0 +1,17 @@
+{
+  "name": "VBAProject",
+  "references": [
+    {
+      "name": "stdole",
+      "description": "OLE Automation",
+      "id": "{00020430-0000-0000-C000-000000000046}",
+      "version": "2.0"
+    },
+    {
+      "name": "Office",
+      "description": "Microsoft Office 16.0 Object Library",
+      "id": "{2DF8D04C-5BFA-101B-BDE5-00AA0044DE52}",
+      "version": "2.0"
+    }
+  ]
+}

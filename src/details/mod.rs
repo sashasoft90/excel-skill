@@ -15,6 +15,7 @@ mod pivots;
 mod rules;
 mod sheet;
 mod styles;
+mod vba;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -27,6 +28,7 @@ use crate::{make_safe_filename, uniquify_filename, write_json, write_text, xml};
 use cells::TextNote;
 use sheet::Sheet;
 use styles::Styles;
+pub use vba::export as export_vba_project;
 
 /// What the sheets of a workbook share.
 pub struct Workbook {

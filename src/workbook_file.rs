@@ -33,7 +33,7 @@ const COMPOUND_FILE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 
 
 /// What Excel automation would have been asked for, already read into memory.
 pub struct WorkbookSources {
-    project: Option<Project>,
+    pub project: Option<Project>,
     queries: Vec<Query>,
 }
 
@@ -157,7 +157,8 @@ impl WorkbookSources {
             eprintln!(
                 "warning: UserForms are not in this snapshot: {}.\n\
                  warning: only Excel can write the .frx file a form needs. import-vba leaves these forms\n\
-                 warning: as they are in the workbook. Export on Windows to have them in the snapshot.",
+                 warning: as they are in the workbook. Export on Windows to have them in the snapshot.\n\
+                 warning: their code is in forms/, to read and compare only.",
                 forms.join(", ")
             );
         }

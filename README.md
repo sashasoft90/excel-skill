@@ -8,6 +8,8 @@ into the workbook.
 ## What it exports
 
 - VBA components into separate files under `macros\`
+- References, compile constants and the code of UserForms into `vba_project.json` and
+  `forms\`, to read and compare
 - Power Query queries into separate `.pq` files under `power_query\`
 - Defined names into `defined_names\data.json` with scope, formula, destinations and
   the rest of their attributes
@@ -43,7 +45,8 @@ This targets `.xlsm` and `.xlsx` workbooks.
 | `export`: VBA modules, classes, document modules | yes | yes, read from the file |
 | `export`: Power Query | yes | yes, read from the file |
 | `export`: connections, layout, links, comments, shapes, formats, rules, pivot tables, charts | yes | yes, the same bytes |
-| `export`: UserForms | yes | **no** — reported on stderr |
+| `export`: references, code of UserForms as text | yes | yes, the same bytes |
+| `export`: UserForms that can be imported | yes | **no** — reported on stderr |
 | `import-vba` | yes | **no** — stops with an error, changes nothing |
 | `skill` | yes | yes |
 
@@ -125,9 +128,10 @@ file diffs.
 There is no Excel to ask, so VBA and Power Query are read from the workbook file. What
 that means:
 
-- **UserForms are left out.** A form needs its binary `.frx`, which only Excel can write,
-  and a `.frm` without it breaks the form on import. The export names the forms it left
-  out. `import-vba` does not touch them, so the workbook keeps them. A snapshot from
+- **UserForms cannot be imported from it.** A form needs its binary `.frx`, which only Excel
+  can write, and a `.frm` without it breaks the form on import. So the snapshot has the code
+  of a form only as text in `forms/`, where `import-vba` does not look, and the export names
+  these forms. `import-vba` does not touch them, so the workbook keeps them. A snapshot from
   Windows that holds the files of forms is not replaced: export into another folder.
 - **A project locked with a password is refused**, as it is on Windows. So are workbooks
   that need a password to open, and damaged ones. The previous snapshot stays in place.

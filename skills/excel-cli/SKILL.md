@@ -48,7 +48,7 @@ excel-skill-cli import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
 
 | | Windows with Excel | Linux |
 |---|---|---|
-| `export` | everything | everything except UserForms |
+| `export` | everything | everything; of UserForms only the code, as text |
 | `import-vba` | yes | no: stops with an error, changes nothing |
 
 Paths here are written the Windows way; on Linux use `/`.
@@ -83,9 +83,10 @@ Rules for the edited files:
   form and may be lost in `ThisWorkbook` or a sheet module, so do not add one. For
   another code page (Cyrillic, Greek, Japanese) keep the encoding of the file.
 - **Line endings do not matter.** `import-vba` gives Excel CRLF in any case.
-- **Forms are missing in a snapshot from Linux**; the export names them on stderr. Never
-  write a `.frm` by hand or add a form to `workbook.json`: without its `.frx` the import
-  fails after the old form was removed. If the snapshot has `.frm`/`.frx` files from
+- **Forms cannot be edited in a snapshot from Linux.** Their code is in `forms/`, only to
+  read; the export names them on stderr. Never copy it to `macros/`, never write a `.frm`
+  by hand or add a form to `workbook.json`: without its `.frx` the import fails after the
+  old form was removed. If the snapshot has `.frm`/`.frx` files from
   Windows, the export refuses to replace it: export into another folder to look at it.
 
 ## The one-way rule — read this before editing anything
@@ -97,6 +98,7 @@ only:
 |---|---|
 | `macros\*.bas` `*.cls` `*.frm` | **Yes** — via `import-vba` |
 | `power_query\*.pq` | No |
+| `forms\*.vba`, `vba_project.json` | No |
 | `worksheets\*\*.json`, `ribbon\*.xml` | No |
 | `defined_names\data.json`, `connections.json` | No |
 | `workbook.json` | No — it is the manifest; it lists which files `import-vba` reads |
@@ -122,6 +124,8 @@ excel_snapshot\
   defined_names\data.json     # name, scope, formula, destinations, flags
   connections.json            # data sources, commands, links to other workbooks; only if there are any
   macros\<Component>.bas|.cls|.frm(+.frx)
+  vba_project.json            # references, compile constants, properties of each UserForm
+  forms\<Form>.vba            # the code of a UserForm, a copy to read; edit macros\<Form>.frm
   power_query\<Query>.pq      # the M source
   worksheets\<SheetName>\
     sheet.json                # state, dimensions, tables, pivot_ranges

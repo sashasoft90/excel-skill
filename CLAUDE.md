@@ -156,8 +156,9 @@ which of the three a field comes from tells you where to look when it is wrong:
      implements late-bound `IDispatch` by hand (`get_property` / `put_property` /
      `call_method` / `call_method_with_args` / `call_get`).
    - elsewhere: **the file** (`src/workbook_file.rs`) — `src/ovba.rs` reads
-     `vbaProject.bin` (MS-OVBA), `src/mashup.rs` the `DataMashup` part (MS-QDEFF). Both
-     are compiled for unit tests on Windows as well.
+     `vbaProject.bin` (MS-OVBA), `src/mashup.rs` the `DataMashup` part (MS-QDEFF).
+     `mashup.rs` is compiled for unit tests on Windows as well; `ovba.rs` also reads the
+     references and the code of forms there, so both systems write the same.
    - `src/components.rs` holds what both write into the manifest.
 
 `workbook.json` is the manifest tying the phases together: worksheet list plus the
@@ -171,6 +172,7 @@ snapshot\
   workbook.json               # manifest: worksheets, vba_components, power_queries
   defined_names\data.json
   connections.json            # only when there are any, like every file from src/details
+  vba_project.json forms\<Form>.vba   # references, code of forms; src/details/vba.rs
   macros\<Component>.bas|.cls|.frm(+.frx)
   power_query\<Query>.pq
   worksheets\<SheetName>\
@@ -201,7 +203,8 @@ What `workbook_file.rs` cannot reproduce it refuses or reports on stderr:
 
 - **UserForms** get no file and no manifest entry. `import-vba` removes the old form
   before it imports the new one, so a `.frm` without a valid `.frx` destroys the form.
-  Never write one to make the snapshot look complete. An existing snapshot with form
+  Never write one to make the snapshot look complete: the code of forms goes to `forms\`
+  under another suffix, and not into `vba_components`. An existing snapshot with form
   files is not replaced.
 - **A locked project is an error**, although the source is readable in the file: Excel
   refuses it on Windows, and the lock is somebody's decision.

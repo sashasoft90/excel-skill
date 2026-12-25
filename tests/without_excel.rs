@@ -295,7 +295,7 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
             ascii_module(
                 "BaseClass",
                 "UserForm1",
-                "Attribute VB_Name = \"UserForm1\"\r\n",
+                "Attribute VB_Name = \"UserForm1\"\r\nSub Go()\r\nEnd Sub\r\n",
             ),
         ],
     );
@@ -306,7 +306,17 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
         stderr.contains("UserForms are not in this snapshot: UserForm1"),
         "{stderr}"
     );
+    // Nothing of the form is where import-vba looks for modules.
     assert_eq!(case.files("macros"), ["Module1.bas"]);
+    assert_eq!(case.files("forms"), ["UserForm1.vba"]);
+    assert_eq!(
+        fs::read_to_string(case.output.join("forms/UserForm1.vba")).unwrap(),
+        "Sub Go()\nEnd Sub\n"
+    );
+    assert_eq!(
+        case.json("vba_project.json")["forms"],
+        serde_json::json!([{"name": "UserForm1", "code": "forms/UserForm1.vba"}])
+    );
     assert_eq!(
         case.manifest("vba_components"),
         [("Module1".to_string(), "macros/Module1.bas".to_string())]
