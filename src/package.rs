@@ -13,13 +13,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use zip::ZipArchive;
+use zip::{ZipArchive, ZipWriter};
 
 /// A defined name with the full attribute set `xl/workbook.xml` declares.
 #[derive(Default)]
@@ -166,6 +166,20 @@ impl Package {
             .with_context(|| format!("Failed to read {name} from the package"))
     }
 
+    /// The names of all parts, in the order of the archive.
+    pub fn names(&self) -> Vec<String> {
+        self.archive.file_names().map(str::to_string).collect()
+    }
+
+    /// Copies a part into another archive as it is, still compressed.
+    pub fn copy_to(&mut self, name: &str, target: &mut ZipWriter<Cursor<Vec<u8>>>) -> Result<()> {
+        if let Some(index) = self.entries.get(&name.to_lowercase()) {
+            let entry = self.archive.by_index_raw(*index)?;
+            target.raw_copy_file(entry)?;
+        }
+        Ok(())
+    }
+
     /// The checksum the zip archive keeps of a part.
     pub fn checksum(&mut self, name: &str) -> Option<u32> {
         let index = *self.entries.get(&name.to_lowercase())?;
@@ -183,15 +197,20 @@ impl Package {
     /// Order matters: openpyxl lists a sheet's pivot tables in the order its
     /// relationships appear, so keeping it is what makes the two snapshots agree.
     pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>> {
-        let (directory, file_name) = part.rsplit_once('/').unwrap_or(("", part));
-        let name = match directory {
-            "" => format!("_rels/{file_name}.rels"),
-            _ => format!("{directory}/_rels/{file_name}.rels"),
-        };
+        let directory = part.rsplit_once('/').map_or("", |(directory, _)| directory);
+        let name = relationships_part(part);
         let Some(xml) = self.text(&name)? else {
             return Ok(Vec::new());
         };
         parse_relationships(&xml, directory).with_context(|| format!("{name} is damaged"))
+    }
+}
+
+/// Where the relationships of a part are; of the package itself for an empty name.
+pub fn relationships_part(part: &str) -> String {
+    match part.rsplit_once('/') {
+        Some((directory, file_name)) => format!("{directory}/_rels/{file_name}.rels"),
+        None => format!("_rels/{part}.rels"),
     }
 }
 

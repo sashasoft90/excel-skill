@@ -1,0 +1,24 @@
+{
+  "array_formulas": [
+    "C1:C3"
+  ],
+  "dynamic_array_formulas": [
+    "D1"
+  ],
+  "text_that_looks_like_a_number": [
+    "B1",
+    "B7"
+  ],
+  "text_that_looks_like_a_formula": [
+    "B5"
+  ],
+  "text_that_looks_like_an_error": [
+    "B3"
+  ],
+  "text_that_looks_like_a_date": [
+    "B8"
+  ],
+  "text_with_outer_spaces": {
+    "B7": " 5 "
+  }
+}

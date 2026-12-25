@@ -1,0 +1,11 @@
+{
+  "name": "Rules",
+  "path": "worksheets/Rules",
+  "state": "visible",
+  "dimensions": "A1:A1",
+  "max_row": 1,
+  "max_column": 1,
+  "has_structured_ranges": false,
+  "tables": [],
+  "pivot_ranges": []
+}

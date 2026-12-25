@@ -130,6 +130,10 @@ excel_snapshot\
     <TableName>\<Column>.txt  # one calculated-column formula per file
     # these only when there is something in them:
     layout.json               # hidden rows/columns, merged cells, frozen panes, filters, protection
+    conditional_formats.json  # in the order Excel applies them
+    validations.json          # what a cell accepts; "reports_errors": false accepts everything
+    number_formats.json       # format -> ranges
+    cells.json                # see "How values are encoded"
     links.json  comments.json
     shapes.json               # buttons, controls, shapes, pictures; `macro` is what a click runs
   ribbon\*.xml                # buttons the workbook adds to the ribbon
@@ -152,6 +156,9 @@ How values are encoded — knowing this avoids misreading a diff:
 - Other table columns are **positional** lists: a blank inside the data is `null` so
   every later value stays on its row. A trailing run of blanks is dropped, so a
   column may be shorter than the table.
+- A string in `data.json` that reads like a formula, an error or a date is one, **unless**
+  `cells.json` lists the cell as text. It also lists array formulas, numbers stored as text
+  (in `data.json` they have quotes) and the exact text where it has spaces around it.
 - `scope` on a defined name is `"workbook"` or the worksheet name.
 
 ## Passwords and tokens

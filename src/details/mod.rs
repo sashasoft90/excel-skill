@@ -4,15 +4,17 @@
 //! same bytes. A file is written only when there is something to say: a workbook without
 //! connections gets no `connections.json`.
 
+mod cells;
 mod connections;
 mod drawings;
 mod fields;
 mod layout;
 mod notes;
+mod rules;
 mod sheet;
 mod styles;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -20,6 +22,7 @@ use serde_json::Value;
 
 use crate::package::{Package, WORKBOOK_PART};
 use crate::{make_safe_filename, uniquify_filename, write_json, write_text, xml};
+use cells::TextNote;
 use sheet::Sheet;
 use styles::Styles;
 
@@ -27,6 +30,7 @@ use styles::Styles;
 pub struct Workbook {
     styles: Styles,
     people: HashMap<String, String>,
+    shared_strings: BTreeMap<usize, TextNote>,
     /// For `workbook.json`.
     pub protection: Option<Value>,
 }
@@ -54,6 +58,7 @@ pub fn export_workbook(package: &mut Package, output_dir: &Path) -> Result<Workb
     Ok(Workbook {
         styles: Styles::read(package)?,
         people: notes::read_people(package)?,
+        shared_strings: cells::read_shared_strings(package)?,
         protection: layout::workbook_protection(&book),
     })
 }
@@ -84,17 +89,26 @@ pub fn export_sheet(
     part: &str,
     sheet_dir: &Path,
 ) -> Result<()> {
-    let Some(sheet) = Sheet::read(package, part)? else {
+    let Some(sheet) = Sheet::read(package, part, &workbook.shared_strings)? else {
         return Ok(());
+    };
+    let write_one = |file: &str, content: Option<Value>| match content {
+        None => Ok(()),
+        Some(content) => write_json(&sheet_dir.join(file), &content),
     };
     let write = |file: &str, entries: Vec<Value>| match entries.is_empty() {
         true => Ok(()),
         false => write_json(&sheet_dir.join(file), &entries),
     };
 
-    if let Some(layout) = layout::read(package, &sheet, &workbook.styles)? {
-        write_json(&sheet_dir.join("layout.json"), &layout)?;
-    }
+    let styles = &workbook.styles;
+    write_one("layout.json", layout::read(package, &sheet, styles)?)?;
+    write_one("cells.json", cells::describe_cells(&sheet))?;
+    let formats = cells::describe_number_formats(&sheet, styles);
+    write_one("number_formats.json", formats)?;
+    let rules = rules::read_conditional_formats(&sheet.root, styles);
+    write("conditional_formats.json", rules)?;
+    write("validations.json", rules::read_validations(&sheet.root))?;
     let (links, link_has_secret) = notes::read_links(&sheet);
     write("links.json", links)?;
     let comments = notes::read_comments(package, &sheet, &workbook.people)?;

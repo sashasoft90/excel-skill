@@ -178,7 +178,8 @@ snapshot\
     tables.json               # table content + calculated-column references + overrides
     data.json                 # populated cells outside any table
     <TableName>\<Column>.txt  # one calculated-column formula per file
-    layout.json links.json comments.json shapes.json   # src/details
+    layout.json links.json comments.json shapes.json cells.json number_formats.json
+    conditional_formats.json validations.json          # src/details
   ribbon\*.xml
 ```
 
@@ -222,6 +223,10 @@ free of the prefix — see `excel_path_string` in `src/excel.rs`.
 **`Workbooks.Open` needs its filename positional.** Passing `Filename` as a named
 COM argument fails; the optional flags must be named. Hence
 `call_method_with_args`, which takes both.
+
+**umya panics on ordinary workbooks**, on any icon set in a conditional format for
+example. That is why it gets a copy with only cells and tables in it (`src/slim.rs`). When
+you need something else from a workbook, read it in `src/details`, not through umya.
 
 **umya-spreadsheet surprises**, all verified against 2.3.3. The middle three are
 worked around by reading the xlsx package directly in `src/package.rs`; the others

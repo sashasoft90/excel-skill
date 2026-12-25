@@ -1,0 +1,101 @@
+[
+  {
+    "range": "A1:A9",
+    "type": "cellIs",
+    "operator": ">",
+    "formulas": [
+      "5"
+    ],
+    "stop_if_true": true,
+    "format": {
+      "bold": true,
+      "font_color": "#9C0006",
+      "fill": "#FFC7CE"
+    }
+  },
+  {
+    "range": "B1:B9",
+    "type": "expression",
+    "formulas": [
+      "$A1=\"x\""
+    ],
+    "format": {
+      "bold": true,
+      "font_color": "#9C0006",
+      "fill": "#FFC7CE"
+    }
+  },
+  {
+    "range": "C1:C9",
+    "type": "colorScale",
+    "color_scale": [
+      "min: #F8696B",
+      "percentile 50: #FFEB84",
+      "max: #63BE7B"
+    ]
+  },
+  {
+    "range": "D1:D9",
+    "type": "dataBar",
+    "data_bar": {
+      "from_to": [
+        "min",
+        "max"
+      ],
+      "color": "#63C384"
+    },
+    "since_excel_2010": {
+      "data_bar": {
+        "from_to": [
+          "autoMin",
+          "autoMax"
+        ],
+        "border": "#63C384",
+        "negative_fill": "#FF0000",
+        "negative_border": "#FF0000",
+        "axis": "#000000",
+        "gradient": false,
+        "minimum_length": 0,
+        "maximum_length": 100
+      }
+    }
+  },
+  {
+    "range": "E1:E9",
+    "type": "iconSet",
+    "icon_set": {
+      "icons": "3Arrows",
+      "from": [
+        "percent 0",
+        "percent 33",
+        "percent 67"
+      ],
+      "reversed": true
+    }
+  },
+  {
+    "range": "F1:F9",
+    "type": "top10",
+    "rank": 10,
+    "percent": true,
+    "format": {
+      "bold": true,
+      "font_color": "#9C0006",
+      "fill": "#FFC7CE"
+    }
+  },
+  {
+    "range": "G1:G9",
+    "type": "containsText",
+    "operator": "containsText",
+    "formulas": [
+      "NOT(ISERROR(SEARCH(\"late\",G1)))"
+    ],
+    "text": "late",
+    "format": {
+      "bold": true,
+      "font_color": "#9C0006",
+      "fill": "#FFC7CE"
+    }
+  }
+]

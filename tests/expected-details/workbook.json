@@ -14,6 +14,24 @@
       "path": "worksheets/Notes & links",
       "state": "visible",
       "tables": []
+    },
+    {
+      "name": "Rules",
+      "path": "worksheets/Rules",
+      "state": "visible",
+      "tables": []
+    },
+    {
+      "name": "Look-alikes",
+      "path": "worksheets/Look-alikes",
+      "state": "visible",
+      "tables": []
+    },
+    {
+      "name": "Formats",
+      "path": "worksheets/Formats",
+      "state": "visible",
+      "tables": []
     }
   ],
   "vba_components": [],

@@ -16,6 +16,7 @@ mod package;
 mod ranges;
 mod secrets;
 mod skill;
+mod slim;
 mod snapshot_dir;
 #[cfg(not(windows))]
 mod workbook_file;
@@ -23,6 +24,7 @@ mod xml;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -368,10 +370,13 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
 
 /// Exports all that is read from the file itself on every system.
 fn export_files(workbook_path: &Path, output_dir: &Path) -> Result<WorkbookManifest> {
-    let workbook = read_spreadsheet(workbook_path)?;
     // Read the package itself for what umya cannot report; see the `package` module.
     let mut package = package::Package::open(workbook_path)?;
-    let parts = package::read(&mut package)?;
+    let unreadable = || format!("Failed to read {}", workbook_path.display());
+    let parts = package::read(&mut package).with_context(unreadable)?;
+    let sheet_parts: Vec<String> = parts.sheet_parts.values().cloned().collect();
+    let slim = slim::workbook(&mut package, &sheet_parts).with_context(unreadable)?;
+    let workbook = read_spreadsheet(slim).with_context(unreadable)?;
 
     let sheet_names: Vec<String> = workbook
         .get_sheet_collection()
@@ -443,19 +448,17 @@ fn export_files(workbook_path: &Path, output_dir: &Path) -> Result<WorkbookManif
 }
 
 /// umya panics on many kinds of damage instead of returning an error.
-fn read_spreadsheet(workbook_path: &Path) -> Result<Spreadsheet> {
+fn read_spreadsheet(contents: Cursor<Vec<u8>>) -> Result<Spreadsheet> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let result = std::panic::catch_unwind(|| {
-        let mut workbook = xlsx::read(workbook_path)?;
+        let mut workbook = xlsx::read_reader(contents, true)?;
         workbook.read_sheet_collection();
         anyhow::Ok(workbook)
     });
     std::panic::set_hook(hook);
 
-    result
-        .unwrap_or_else(|_| bail!("the workbook is damaged"))
-        .with_context(|| format!("Failed to read {}", workbook_path.display()))
+    result.unwrap_or_else(|_| bail!("the workbook is damaged"))
 }
 
 /// Warns when the folder already holds a snapshot written in a different format.

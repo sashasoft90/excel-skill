@@ -21,6 +21,11 @@ into the workbook.
   - `layout.json`: hidden rows and columns, merged cells, frozen panes, filters, protection
     and which cells it leaves unlocked
   - `links.json` and `comments.json`, threads included
+  - `conditional_formats.json` in the order in which Excel applies them, and
+    `validations.json`
+  - `number_formats.json`: the cells of each number format
+  - `cells.json` for what looks the same in `data.json`: a text `#N/A` and the error, a text
+    `=A1` and the formula, a number stored as text, array formulas, spaces around a text
   - `shapes.json`: buttons, controls, shapes and pictures, with **the macro behind each**
 - Buttons the workbook adds to the ribbon into `ribbon\`
 
@@ -35,7 +40,7 @@ This targets `.xlsm` and `.xlsx` workbooks.
 | `export`: sheets, tables, names, pivot ranges | yes | yes |
 | `export`: VBA modules, classes, document modules | yes | yes, read from the file |
 | `export`: Power Query | yes | yes, read from the file |
-| `export`: connections, layout, links, comments, shapes | yes | yes, the same bytes |
+| `export`: connections, layout, links, comments, shapes, formats, rules | yes | yes, the same bytes |
 | `export`: UserForms | yes | **no** — reported on stderr |
 | `import-vba` | yes | **no** — stops with an error, changes nothing |
 | `skill` | yes | yes |
