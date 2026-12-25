@@ -39,6 +39,19 @@ impl Fields {
         }
     }
 
+    /// Adds everything another object holds.
+    pub fn append(&mut self, other: Fields) {
+        self.0.extend(other.0);
+    }
+
+    /// Adds to the list under this key.
+    pub fn push(&mut self, key: &str, value: Value) {
+        match self.0.get_mut(key) {
+            Some(Value::Array(values)) => values.push(value),
+            _ => self.set(key, vec![value]),
+        }
+    }
+
     pub fn into_option(self) -> Option<Value> {
         (!self.0.is_empty()).then_some(Value::Object(self.0))
     }

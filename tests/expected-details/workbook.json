@@ -32,6 +32,12 @@
       "path": "worksheets/Formats",
       "state": "visible",
       "tables": []
+    },
+    {
+      "name": "Charts",
+      "path": "worksheets/Charts",
+      "state": "visible",
+      "tables": []
     }
   ],
   "vba_components": [],

@@ -1,4 +1,5 @@
 //! `shapes.json`: pictures, shapes, buttons and other controls, with the macro behind them.
+//! `charts.json`: the charts, which a drawing holds as well.
 //!
 //! One button is described in up to four places: the drawing, the `controls` of the sheet,
 //! a `ctrlProp` part and the VML drawing for older versions. They share a shape id.
@@ -6,6 +7,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use super::charts;
 use super::fields::Fields;
 use super::sheet::{Sheet, find_relationship};
 use crate::coordinate_from_numbers;
@@ -68,7 +70,7 @@ impl Shape {
         Self::find(shapes, id)
     }
 
-    fn into_value(self) -> Value {
+    fn into_fields(self) -> Fields {
         let mut fields = Fields::default();
         fields.text("name", Some(&self.name));
         fields.text("type", Some(&self.kind));
@@ -82,16 +84,21 @@ impl Shape {
             fields.set(key, value);
         }
         if !self.children.is_empty() {
-            let children: Vec<Value> = self.children.into_iter().map(Shape::into_value).collect();
+            let children: Vec<Value> = self
+                .children
+                .into_iter()
+                .map(|child| child.into_fields().into())
+                .collect();
             fields.set("shapes", children);
         }
-        fields.into()
+        fields
     }
 }
 
 #[derive(Default)]
 pub struct Drawings {
     pub shapes: Vec<Value>,
+    pub charts: Vec<Value>,
     pub has_secret: bool,
 }
 
@@ -107,6 +114,7 @@ pub fn read(package: &mut Package, sheet: &Sheet) -> Result<Drawings> {
         let mut reader = DrawingReader {
             relationships: package.relationships(&part)?,
             package,
+            charts: Vec::new(),
             has_secret: false,
         };
         for anchor in &root.children {
@@ -117,18 +125,23 @@ pub fn read(package: &mut Package, sheet: &Sheet) -> Result<Drawings> {
                 }
             }
         }
+        drawings.charts.append(&mut reader.charts);
         drawings.has_secret |= reader.has_secret;
     }
     read_controls(package, sheet, &mut shapes)?;
     read_vml(package, sheet, &mut shapes)?;
 
-    drawings.shapes = shapes.into_iter().map(Shape::into_value).collect();
+    drawings.shapes = shapes
+        .into_iter()
+        .map(|shape| shape.into_fields().into())
+        .collect();
     Ok(drawings)
 }
 
 struct DrawingReader<'a> {
     package: &'a mut Package,
     relationships: Vec<Relationship>,
+    charts: Vec<Value>,
     has_secret: bool,
 }
 
@@ -203,10 +216,29 @@ impl DrawingReader<'_> {
                 }
             }
         }
+        let chart = node
+            .path(&["graphic", "graphicData", "chart"])
+            .and_then(|chart| find_relationship(&self.relationships, chart.relation("id")))
+            .map(|relationship| relationship.target.clone());
+        if let Some(part) = chart
+            && let Some(text) = self.package.text(&part)?
+        {
+            let chart = xml::parse(&text, &["strCache", "numCache", "multiLvlStrCache", "lvl"])
+                .with_context(|| format!("{part} is damaged"))?;
+            shape.kind.clear();
+            let mut fields = shape.into_fields();
+            charts::describe(&mut fields, &chart);
+            self.charts.push(fields.into());
+            return Ok(None);
+        }
         if node.name == "grpSp" {
             for child in &node.children {
-                if let Some(child) = self.read_shape(child, None)? {
-                    shape.children.push(child);
+                if let Some(child) = self.read_shape(child, cells)? {
+                    // The cells are those of the whole group.
+                    shape.children.push(Shape {
+                        cells: None,
+                        ..child
+                    });
                 }
             }
         }

@@ -1,0 +1,52 @@
+[
+  {
+    "name": "PivotTable1",
+    "range": "A3:B4",
+    "source": {
+      "type": "worksheet",
+      "name": "Tabelle1_1"
+    },
+    "columns": [
+      "(values)"
+    ],
+    "values": [
+      {
+        "name": "Summe von Col1",
+        "field": "Col1",
+        "function": "sum"
+      },
+      {
+        "name": "Summe von Col2",
+        "field": "Col2",
+        "function": "sum"
+      }
+    ],
+    "layout": "compact",
+    "style": "PivotStyleLight16"
+  },
+  {
+    "name": "PivotTable2",
+    "range": "D3:E4",
+    "source": {
+      "type": "worksheet",
+      "name": "Tabelle1"
+    },
+    "columns": [
+      "(values)"
+    ],
+    "values": [
+      {
+        "name": "Summe von Col2",
+        "field": "Col2",
+        "function": "sum"
+      },
+      {
+        "name": "Summe von ColFormel",
+        "field": "ColFormel",
+        "function": "sum"
+      }
+    ],
+    "layout": "compact",
+    "style": "PivotStyleLight16"
+  }
+]

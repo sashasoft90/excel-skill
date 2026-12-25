@@ -134,6 +134,8 @@ excel_snapshot\
     validations.json          # what a cell accepts; "reports_errors": false accepts everything
     number_formats.json       # format -> ranges
     cells.json                # see "How values are encoded"
+    pivot_tables.json         # how each is built; its values are in data.json
+    charts.json               # type, series (as cell ranges), titles, axes
     links.json  comments.json
     shapes.json               # buttons, controls, shapes, pictures; `macro` is what a click runs
   ribbon\*.xml                # buttons the workbook adds to the ribbon

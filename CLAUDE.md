@@ -179,7 +179,7 @@ snapshot\
     data.json                 # populated cells outside any table
     <TableName>\<Column>.txt  # one calculated-column formula per file
     layout.json links.json comments.json shapes.json cells.json number_formats.json
-    conditional_formats.json validations.json          # src/details
+    conditional_formats.json validations.json pivot_tables.json charts.json  # src/details
   ribbon\*.xml
 ```
 

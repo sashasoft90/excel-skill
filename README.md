@@ -26,6 +26,8 @@ into the workbook.
   - `number_formats.json`: the cells of each number format
   - `cells.json` for what looks the same in `data.json`: a text `#N/A` and the error, a text
     `=A1` and the formula, a number stored as text, array formulas, spaces around a text
+  - `pivot_tables.json`: source, rows, columns, filters, values, hidden items
+  - `charts.json`: type, series with their cells, titles, axes
   - `shapes.json`: buttons, controls, shapes and pictures, with **the macro behind each**
 - Buttons the workbook adds to the ribbon into `ribbon\`
 
@@ -40,7 +42,7 @@ This targets `.xlsm` and `.xlsx` workbooks.
 | `export`: sheets, tables, names, pivot ranges | yes | yes |
 | `export`: VBA modules, classes, document modules | yes | yes, read from the file |
 | `export`: Power Query | yes | yes, read from the file |
-| `export`: connections, layout, links, comments, shapes, formats, rules | yes | yes, the same bytes |
+| `export`: connections, layout, links, comments, shapes, formats, rules, pivot tables, charts | yes | yes, the same bytes |
 | `export`: UserForms | yes | **no** — reported on stderr |
 | `import-vba` | yes | **no** — stops with an error, changes nothing |
 | `skill` | yes | yes |

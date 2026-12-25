@@ -17,7 +17,6 @@ pub struct Styles {
     formats: Vec<CellFormat>,
     /// By the number a conditional format gives.
     differences: Vec<Option<Value>>,
-    #[allow(dead_code)]
     custom: HashMap<usize, String>,
 }
 
@@ -91,7 +90,6 @@ impl Styles {
     }
 
     /// A number format by its own id, as pivot tables give it.
-    #[allow(dead_code)]
     pub fn number_format_by_id(&self, id: usize) -> String {
         number_format(&self.custom, id)
     }

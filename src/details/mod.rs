@@ -5,11 +5,13 @@
 //! connections gets no `connections.json`.
 
 mod cells;
+mod charts;
 mod connections;
 mod drawings;
 mod fields;
 mod layout;
 mod notes;
+mod pivots;
 mod rules;
 mod sheet;
 mod styles;
@@ -29,6 +31,7 @@ use styles::Styles;
 /// What the sheets of a workbook share.
 pub struct Workbook {
     styles: Styles,
+    connections: BTreeMap<usize, String>,
     people: HashMap<String, String>,
     shared_strings: BTreeMap<usize, TextNote>,
     /// For `workbook.json`.
@@ -57,6 +60,7 @@ pub fn export_workbook(package: &mut Package, output_dir: &Path) -> Result<Workb
     let book = xml::parse(&book, &[]).context("xl/workbook.xml is damaged")?;
     Ok(Workbook {
         styles: Styles::read(package)?,
+        connections: connections.names,
         people: notes::read_people(package)?,
         shared_strings: cells::read_shared_strings(package)?,
         protection: layout::workbook_protection(&book),
@@ -115,6 +119,9 @@ pub fn export_sheet(
     write("comments.json", comments)?;
     let drawings = drawings::read(package, &sheet)?;
     write("shapes.json", drawings.shapes)?;
+    write("charts.json", drawings.charts)?;
+    let pivots = pivots::read(package, &sheet, styles, &workbook.connections)?;
+    write("pivot_tables.json", pivots)?;
     if link_has_secret || drawings.has_secret {
         warn_about_secret(&format!("in a link on the sheet '{name}'"));
     }
