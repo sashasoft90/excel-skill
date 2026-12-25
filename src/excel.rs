@@ -13,8 +13,8 @@ use crate::com::{
     var_i32, var_str,
 };
 use crate::components::{
-    DOCUMENT_MODULE, PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
-    warn_about_secrets_in_queries,
+    DOCUMENT_MODULE, FORM, PowerQueryEntry, VbaComponentEntry, component_suffix,
+    component_type_name, warn_about_secrets_in_queries,
 };
 use crate::import_file::{ImportFile, read_code};
 use crate::{make_safe_filename, uniquify_filename, write_text};
@@ -109,6 +109,9 @@ fn export_vba_components(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<
             .to_str()
             .context("Export path is not valid UTF-8")?;
         call_method(&component, "Export", vec![var_str(export_path_str)])?;
+        if component_type == FORM {
+            normalize_form(&export_path.with_extension("frx"));
+        }
 
         exported.push(serde_json::to_value(VbaComponentEntry {
             name,
@@ -118,6 +121,23 @@ fn export_vba_components(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<
     }
 
     Ok(exported)
+}
+
+/// Without this the file differs after every export. As Excel wrote it, it works as well, so
+/// a file that cannot be read is left alone.
+fn normalize_form(resource: &Path) {
+    let normalize = || -> Result<()> {
+        let normalized = crate::frx::normalize(&fs::read(resource)?)?;
+        Ok(fs::write(resource, normalized)?)
+    };
+    if resource.exists()
+        && let Err(error) = normalize()
+    {
+        eprintln!(
+            "warning: {} is as Excel wrote it and can differ after every export: {error:#}",
+            resource.file_name().unwrap_or_default().display()
+        );
+    }
 }
 
 fn export_power_queries(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<Value>> {

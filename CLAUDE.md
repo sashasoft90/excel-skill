@@ -70,8 +70,8 @@ Two layers, and the split matters:
   test: forms, locked and damaged projects, other code pages, several queries.
 - **`tests/install.sh`** runs `install.sh` against a local fake release.
 
-The fixture has no UserForms on purpose: Excel writes `.frx` resources
-non-reproducibly, so a fixture with forms could not be compared byte for byte.
+The fixture has no UserForms yet: `src/frx.rs` makes `.frx` comparable, but that has to be
+confirmed with Excel first (`docs/TODO.md`).
 
 When you intend to change the output format, regenerate the snapshot with
 `task accept-snapshot` and **review that diff carefully** — it is the only thing
@@ -260,11 +260,10 @@ ISO-8601 strings, an elapsed-time format becomes seconds as a float, and
 `yy/mm/dd@` is still a date). Don't "clean up" that classification — it is
 deliberate, and `tests/expected` encodes it.
 
-**`.frx` exports are not reproducible.** Excel's `VBComponent.Export` writes
-different bytes for UserForm resources on every run; two consecutive runs of the
-*same* CLI differ. Exclude them when comparing snapshots. The cause is an export
-timestamp plus unzeroed string padding — investigated in full in `docs/TODO.md`,
-including what has already been ruled out. Read that before touching `.frx`.
+**A `.frx` as Excel writes it differs on every run**: a time, and old memory in padding and
+free space. `src/frx.rs` sets that to zero, and only if it can read the whole file; a file
+it does not understand stays untouched, because a broken `.frx` destroys the form on import.
+Never "repair" one. `docs/TODO.md` has what is known and what still needs a run with Excel.
 
 **Excel writes macro files with CRLF, `tests/expected` has LF.** Git normalized them on
 commit, so the repository never shows it. The Linux export writes LF, equal to what is

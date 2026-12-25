@@ -7,6 +7,8 @@ mod details;
 #[cfg(windows)]
 mod excel;
 #[cfg(any(windows, test))]
+mod frx;
+#[cfg(any(windows, test))]
 mod import_file;
 #[cfg(any(not(windows), test))]
 mod mashup;

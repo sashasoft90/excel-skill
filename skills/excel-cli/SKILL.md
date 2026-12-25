@@ -202,10 +202,10 @@ then `import-vba`. Only VBA is restored; sheet contents are not.
 
 ## Diffs that are noise, not change
 
-- **`macros\*.frx`** (UserForm binary resources) differ after *every* export even
-  when nothing changed — Excel stamps a timestamp into them and leaves string
-  padding uninitialized. Never present these as a change; when comparing two
-  snapshots, exclude them: `diff -r -x "*.frx"`.
+- **`macros\*.frx`** (UserForm binary resources) of an unchanged form stay the same since
+  1.2.0. The first export after the update changes them once. Forms with a control from
+  another library (TreeView, ListView, …) can still differ after every export; if only the
+  `.frx` changed and not its `.frm`, say that it may be noise.
 - **`vba_components` order in `workbook.json`** churns after an `import-vba`,
   because re-imported components land at the end of Excel's collection. Nothing is
   lost.

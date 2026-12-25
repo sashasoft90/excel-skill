@@ -6,9 +6,8 @@
 //! defined names, sheet metadata, cell typing, line endings, ordering — only shows
 //! up in the finished snapshot.
 //!
-//! The fixture deliberately contains no UserForms. Excel writes UserForm `.frx`
-//! resources non-reproducibly (see `docs/TODO.md`), so a fixture with forms could
-//! not be compared byte for byte.
+//! The fixture contains no UserForms yet: that their `.frx` files are the same after every
+//! export has to be confirmed with Excel first, see `docs/TODO.md`.
 //!
 //! On Windows this requires Microsoft Excel with "Trust access to the VBA project object
 //! model" enabled, because exporting VBA and Power Query goes through Excel automation.

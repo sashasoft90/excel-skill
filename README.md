@@ -234,10 +234,11 @@ excel_snapshot\
   rather than padding the file, since tables are routinely sized well beyond their
   content.
 - Dates are written as ISO-8601, and an elapsed-time format (`[h]:mm`) as seconds.
-- **UserForm `.frx` resources are not reproducible.** Excel's own exporter stamps a
-  timestamp into them and leaves string padding uninitialized, so they differ on
-  every export even when nothing changed. Workbooks with forms will show those files
-  as modified in Git; see [`docs/TODO.md`](docs/TODO.md).
+- **The `.frx` of an unchanged form stays the same.** Excel stamps the time of the export
+  into it and leaves scraps of memory between the values; the export sets both to zero. Two
+  cases remain: a control from another library, such as a TreeView, keeps data of its own
+  that can change, and a `.frx` that cannot be read completely stays as Excel wrote it,
+  with a warning.
 
 ## Compatibility
 
@@ -274,9 +275,8 @@ workbook changed when nothing did.
 - **Byte-for-byte stability of the export between versions.** A minor release may
   change the snapshot; that is exactly what `format_version` is for. Pin the version
   if you need identical output over time.
-- **Reproducible `.frx`.** Excel's own exporter writes UserForm resources
-  differently on every run. Not a version guarantee this project can make — see
-  [`docs/TODO.md`](docs/TODO.md).
+- **Reproducible `.frx` in every case.** Controls from other libraries can write different
+  data on every run; see [Notes](#notes).
 - **The order of `vba_components` in `workbook.json` after an `import-vba`.** Excel
   moves re-imported components to the end of its collection. Nothing is lost.
 - **A library API.** This is a binary, not a crate to depend on. The Rust modules are
