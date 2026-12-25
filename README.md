@@ -11,6 +11,9 @@ into the workbook.
 - Power Query queries into separate `.pq` files under `power_query\`
 - Defined names into `defined_names\data.json` with scope, formula, destinations and
   the rest of their attributes
+- Data connections and links to other workbooks into `connections.json`: where the data
+  comes from, the command, when it is refreshed. A saved password or token is **never**
+  written; see [Passwords and tokens](#passwords-and-tokens)
 - Per worksheet:
   - `sheet.json` with structural metadata, including pivot table ranges
   - `tables.json` with table content and calculated-column formulas
@@ -25,6 +28,7 @@ This targets `.xlsm` and `.xlsx` workbooks.
 | `export`: sheets, tables, names, pivot ranges | yes | yes |
 | `export`: VBA modules, classes, document modules | yes | yes, read from the file |
 | `export`: Power Query | yes | yes, read from the file |
+| `export`: connections | yes | yes |
 | `export`: UserForms | yes | **no** — reported on stderr |
 | `import-vba` | yes | **no** — stops with an error, changes nothing |
 | `skill` | yes | yes |
@@ -122,6 +126,22 @@ that means:
 - **Macro files are in the code page of the workbook**, not UTF-8 — on both systems. For
   Western European text you may save them as UTF-8 too; otherwise keep the encoding.
 
+### Passwords and tokens
+
+A connection can hold a password, and a snapshot is made to be pushed. So:
+
+- `connections.json` says `<saved, not shown>` where a password or token is, and the export
+  names the connection on stderr. Everybody who has the workbook can still read it there.
+- Of a connection string only known, harmless settings show their value. Any other one is
+  `<not shown>`, and so is text that looks like a key. A change of such a value is not
+  visible in Git.
+- The name of the computer in an ODBC connection is left out: it changes with every person
+  who saves.
+- VBA and Power Query are code and are exported as they are written. The export warns when
+  a password or token seems to be written into a query; for VBA it does not.
+- It recognizes a secret by its name (`password`, `token`, `key` ...) or its look. One
+  passed to a stored procedure by position, `EXEC Report 'summer'`, has neither.
+
 ### Encoding and line endings of macro files
 
 Excel writes `.bas`, `.cls` and `.frm` in the code page of the workbook and with CRLF. The
@@ -158,6 +178,7 @@ commits any unsaved edits you had in it.
 ```text
 excel_snapshot\
   workbook.json
+  connections.json
   defined_names\
     data.json
   macros\

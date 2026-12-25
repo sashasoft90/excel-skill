@@ -98,7 +98,7 @@ only:
 | `macros\*.bas` `*.cls` `*.frm` | **Yes** — via `import-vba` |
 | `power_query\*.pq` | No |
 | `worksheets\*\data.json` `tables.json` `sheet.json` | No |
-| `defined_names\data.json` | No |
+| `defined_names\data.json`, `connections.json` | No |
 | `workbook.json` | No — it is the manifest; it lists which files `import-vba` reads |
 
 So a request like "change this value in the workbook" is **not** done by editing
@@ -120,6 +120,7 @@ Two more consequences:
 excel_snapshot\
   workbook.json               # manifest: worksheets, vba_components, power_queries
   defined_names\data.json     # name, scope, formula, destinations, flags
+  connections.json            # data sources, commands, links to other workbooks; only if there are any
   macros\<Component>.bas|.cls|.frm(+.frx)
   power_query\<Query>.pq      # the M source
   worksheets\<SheetName>\
@@ -142,6 +143,15 @@ How values are encoded — knowing this avoids misreading a diff:
   every later value stays on its row. A trailing run of blanks is dropped, so a
   column may be shorter than the table.
 - `scope` on a defined name is `"workbook"` or the worksheet name.
+
+## Passwords and tokens
+
+`<saved, not shown>` in `connections.json` means that a password or token is saved in the
+workbook at that place; `<not shown>` is a value the tool does not know to be harmless.
+Never try to find the value and write it anywhere. When the export warns about one, tell
+the user: the workbook itself still holds it, and committing the workbook publishes it. A
+password written into a `.pq` file or a macro is **not** hidden: point it out before a
+commit.
 
 ## Common workflows
 

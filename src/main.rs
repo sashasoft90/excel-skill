@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod com;
 mod components;
+mod details;
 #[cfg(windows)]
 mod excel;
 #[cfg(any(windows, test))]
@@ -12,10 +13,12 @@ mod mashup;
 #[cfg(any(not(windows), test))]
 mod ovba;
 mod package;
+mod secrets;
 mod skill;
 mod snapshot_dir;
 #[cfg(not(windows))]
 mod workbook_file;
+mod xml;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -81,7 +84,7 @@ const SECONDS_PER_DAY: f64 = 86_400.0;
 /// Bump this whenever the exported files change shape, so an older binary refuses a
 /// newer snapshot instead of silently rewriting it in the old format. It is written
 /// into `workbook.json`, which is the only place a reader can find it.
-const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+const SNAPSHOT_FORMAT_VERSION: u32 = 2;
 
 #[derive(Parser)]
 #[command(
@@ -339,7 +342,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
     sources.refuse_to_drop_forms(output_dir)?;
     let workbook = read_spreadsheet(workbook_path)?;
     // Read the package itself for what umya cannot report; see the `package` module.
-    let parts = package::read(workbook_path)?;
+    let mut package = package::Package::open(workbook_path)?;
+    let parts = package::read(&mut package)?;
 
     // From here on everything goes into the new folder.
     let previous_dir = output_dir;
@@ -404,6 +408,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
                 .collect(),
         });
     }
+
+    details::export_workbook(&mut package, output_dir)?;
 
     #[cfg(windows)]
     {
@@ -1145,7 +1151,7 @@ pub(crate) fn make_safe_filename(name: &str, suffix: &str) -> String {
     format!("{stripped}{suffix}")
 }
 
-fn write_json<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

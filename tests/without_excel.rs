@@ -98,6 +98,10 @@ impl Case {
         stderr
     }
 
+    fn json(&self, file: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.output.join(file)).unwrap()).unwrap()
+    }
+
     fn manifest(&self, key: &str) -> Vec<(String, String)> {
         let bytes = fs::read(self.output.join("workbook.json")).unwrap();
         let manifest: Value = serde_json::from_slice(&bytes).unwrap();
@@ -304,6 +308,75 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
     );
 }
 
+/// Made up, and unlike anything else in the output.
+const PASSWORD: &str = "Zq7-Hafen!";
+
+fn assert_nowhere(folder: &Path, secret: &str) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            assert_nowhere(&path, secret);
+            continue;
+        }
+        let contents = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&contents);
+        assert!(
+            !text.contains(secret),
+            "{} holds the secret",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn a_saved_password_is_reported_but_never_shown() {
+    let connections = format!(
+        r#"<connections>
+        <connection id="1" name="Sales" type="1" savePassword="1" refreshOnLoad="1" interval="30">
+          <dbPr connection="DRIVER={{SQL Server}};SERVER=db1;UID=u;PWD={PASSWORD}" command="SELECT 1"/></connection>
+        <connection id="2" name="Web" type="4">
+          <webPr url="https://user:{PASSWORD}@host/a?token={PASSWORD}" post="password={PASSWORD}"/></connection>
+        <connection id="3" name="Feed" type="100"><extLst><ext><x15:connection id="">
+          <x15:dataFeedPr connection="Data Source=https://host/f;Password=&quot;{PASSWORD}&quot;"/>
+          </x15:connection></ext></extLst></connection>
+        <connection id="4" name="Query" type="5"><dbPr connection="Provider=a;Data Source=b"
+          command="EXEC p @password='{PASSWORD}'"/>
+          <parameters><parameter name="Token" parameterType="value" string="{PASSWORD}"/></parameters></connection>
+        <connection id="5" name="Harmless" type="5"><dbPr connection="Provider=a;Data Source=b" command="T" commandType="3"/></connection>
+        </connections>"#
+    );
+    let case = Case::with_parts(
+        "password",
+        &[("xl/connections.xml", Some(connections.into_bytes()))],
+    );
+    let output = case.export();
+    assert!(output.status.success());
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains(PASSWORD));
+    }
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("in these connections: Sales, Web, Feed, Query."),
+        "{stderr}"
+    );
+    assert_nowhere(&case.root.join("snapshot"), PASSWORD);
+
+    let shown = case.json("connections.json");
+    assert_eq!(
+        shown["connections"][0],
+        serde_json::json!({
+            "name": "Sales",
+            "type": "ODBC",
+            "connection": ["DRIVER=SQL Server", "SERVER=db1", "UID=u", "PWD=<saved, not shown>"],
+            "command": "SELECT 1",
+            "save_password": true,
+            "refresh_on_open": true,
+            "refresh_every_minutes": 30
+        })
+    );
+    assert_eq!(shown["connections"][4]["command_type"], "table");
+}
+
 fn part(name: &str) -> String {
     let mut contents = String::new();
     ZipArchive::new(File::open(fixture()).unwrap())
@@ -424,6 +497,14 @@ fn text_that_import_would_misread_is_reported() {
         let case = Case::with_parts(&format!("misread-{index}"), &[(VBA_PART, Some(project))]);
         assert_eq!(case.export_ok().contains("garble"), reported);
     }
+}
+
+#[test]
+fn a_token_in_a_query_is_reported() {
+    let section = r#"section Section1; shared A = [Token = "abc1"]; shared B = [Token = A];"#;
+    let case = Case::with_parts("token", &[(QUERY_PART, Some(data_mashup(section)))]);
+    let stderr = case.export_ok();
+    assert!(stderr.contains("into these queries: A.") && !stderr.contains("abc1"));
 }
 
 #[test]

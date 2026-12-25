@@ -43,3 +43,15 @@ pub fn component_suffix(component_type: i32) -> &'static str {
         _ => ".txt",
     }
 }
+
+/// Queries are exported as they are written, because they are code. If one holds a
+/// password, the person has to know before the snapshot is pushed.
+pub fn warn_about_secrets_in_queries(names: &[String]) {
+    if !names.is_empty() {
+        eprintln!(
+            "warning: a password or token seems to be written into these queries: {}.\n\
+             warning: the .pq files show it. Take it out of the query before you commit the snapshot.",
+            names.join(", ")
+        );
+    }
+}

@@ -144,6 +144,9 @@ which of the three a field comes from tells you where to look when it is wrong:
 2. **The xlsx package itself** (`src/package.rs`) — what umya does not expose:
    the full attribute set of defined names, pivot table ranges, and which cells hold
    an empty string. Reads the zip and its XML directly.
+   `src/details/` builds on it: everything a person can change beyond values, tables, names
+   and code, one module per kind. It never uses COM, and it writes a file only when there
+   is something in it.
 3. **VBA components and Power Query**, which are not in the file's XML in a readable
    form. Two implementations, chosen at compile time:
    - Windows: **Excel COM automation** (`src/excel.rs` over `src/com.rs`). `com.rs`
@@ -164,6 +167,7 @@ manifest to know which files map to which components.
 snapshot\
   workbook.json               # manifest: worksheets, vba_components, power_queries
   defined_names\data.json
+  connections.json            # only when there are any, like every file from src/details
   macros\<Component>.bas|.cls|.frm(+.frx)
   power_query\<Query>.pq
   worksheets\<SheetName>\
@@ -265,6 +269,12 @@ mark of the Office UI language — on a German install `=0.19` is refused while
 `=19` is accepted. Excel's COM error messages come back localized too, so don't
 match on their text. Keep test fixtures free of decimal separators, or build
 formulas via `FormulaR1C1`.
+
+**A password must not reach the snapshot.** Everything that comes from a connection or an
+address goes through `src/secrets.rs`. A connection string is an allowlist: a setting that
+is not known to be harmless is hidden. Never print such a value in an error either. A new
+source of free text (a parameter, a query, a link) needs the same treatment and a test
+with a made-up password.
 
 ## Conventions
 

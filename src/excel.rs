@@ -14,6 +14,7 @@ use crate::com::{
 };
 use crate::components::{
     DOCUMENT_MODULE, PowerQueryEntry, VbaComponentEntry, component_suffix, component_type_name,
+    warn_about_secrets_in_queries,
 };
 use crate::import_file::{ImportFile, read_code};
 use crate::{make_safe_filename, uniquify_filename, write_text};
@@ -131,6 +132,7 @@ fn export_power_queries(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<V
     let power_query_dir = output_dir.join("power_query");
     fs::create_dir_all(&power_query_dir)?;
 
+    let mut with_secret = Vec::new();
     let mut exported = Vec::new();
     let mut seen_files = HashSet::new();
 
@@ -140,6 +142,9 @@ fn export_power_queries(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<V
         let file_name = uniquify_filename(make_safe_filename(&name, ".pq"), &mut seen_files);
         let formula = to_string(&get_property(&query, "Formula")?)?;
         write_text(&power_query_dir.join(&file_name), formula.trim())?;
+        if crate::secrets::is_written_into(&formula) {
+            with_secret.push(name.clone());
+        }
 
         exported.push(serde_json::to_value(PowerQueryEntry {
             name,
@@ -147,6 +152,7 @@ fn export_power_queries(workbook: &IDispatch, output_dir: &Path) -> Result<Vec<V
         })?);
     }
 
+    warn_about_secrets_in_queries(&with_secret);
     Ok(exported)
 }
 
