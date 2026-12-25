@@ -160,6 +160,16 @@ A connection can hold a password, and a snapshot is made to be pushed. So:
 - It recognizes a secret by its name (`password`, `token`, `key` ...) or its look. One
   passed to a stored procedure by position, `EXEC Report 'summer'`, has neither.
 
+### What is not exported
+
+A change of these does not show in the diff:
+
+- fonts, fills, borders and column widths, print settings
+- how a chart looks, beyond its type, series, titles and axes
+- slicers and timelines, the data model with its relationships and measures, what-if
+  scenarios, the pictures themselves
+- on Linux, the controls of a UserForm; its code and its own properties are there
+
 ### Encoding and line endings of macro files
 
 Excel writes `.bas`, `.cls` and `.frm` in the code page of the workbook and with CRLF. The

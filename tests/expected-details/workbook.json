@@ -1,6 +1,6 @@
 {
   "format_version": 2,
-  "generated_by": "excel-skill-cli 1.1.0",
+  "generated_by": "excel-skill-cli 1.2.0-rc.1",
   "workbook": "details.xlsx",
   "worksheets": [
     {
