@@ -7,8 +7,12 @@
 //! with positional or named arguments.
 
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow};
+use windows::Win32::Foundation::DISP_E_EXCEPTION;
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, CLSIDFromProgID, COINIT_APARTMENTTHREADED, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, CreateBindCtx, DISPATCH_FLAGS, DISPATCH_METHOD,
@@ -17,6 +21,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, GUID, HSTRING, Interface, PCWSTR};
+
+use crate::busy::{self, ExcelBusy};
 
 /// Well-known DISPID used to mark the value argument of a property-put call.
 const DISPID_PROPERTY_PUT: i32 = -3;
@@ -42,13 +48,52 @@ impl Drop for ComGuard {
     }
 }
 
+/// Makes a call again while Excel is busy; see [`busy`].
+fn patiently<T>(
+    call: impl FnMut() -> windows::core::Result<T>,
+) -> Result<windows::core::Result<T>, ExcelBusy> {
+    patiently_by(|error: &windows::core::Error| error.code().0 as u32, call)
+}
+
+fn patiently_by<T, E>(
+    code: impl Fn(&E) -> u32,
+    call: impl FnMut() -> Result<T, E>,
+) -> Result<Result<T, E>, ExcelBusy> {
+    static HAS_GIVEN_UP: AtomicBool = AtomicBool::new(false);
+    let patience = if HAS_GIVEN_UP.load(Ordering::Relaxed) {
+        busy::LAST_PATIENCE
+    } else {
+        busy::PATIENCE
+    };
+
+    let mut has_told = false;
+    let sleep = |pause: Duration| {
+        // The first moments are normal while Excel starts.
+        if pause >= Duration::from_secs(1) && !has_told {
+            eprintln!(
+                "Excel is busy, trying again for up to {} seconds. Close any open dialog in \
+                 Excel and finish editing the cell.",
+                patience.as_secs()
+            );
+            has_told = true;
+        }
+        thread::sleep(pause);
+    };
+    let outcome = busy::retry(patience, sleep, code, call);
+    if outcome.is_err() {
+        HAS_GIVEN_UP.store(true, Ordering::Relaxed);
+    }
+    outcome
+}
+
 /// Creates a brand-new out-of-process COM server for `prog_id` (e.g. `Excel.Application`).
 pub fn create_instance(prog_id: &str) -> Result<IDispatch> {
     unsafe {
         let clsid = CLSIDFromProgID(&HSTRING::from(prog_id))
             .with_context(|| format!("Unknown ProgID: {prog_id}"))?;
-        let dispatch: IDispatch = CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER)
-            .with_context(|| format!("Failed to create COM instance for {prog_id}"))?;
+        let dispatch: IDispatch =
+            patiently(|| CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER))?
+                .with_context(|| format!("Failed to create COM instance for {prog_id}"))?;
         Ok(dispatch)
     }
 }
@@ -101,17 +146,16 @@ fn get_ids(dispatch: &IDispatch, names: &[&str]) -> Result<Vec<i32>> {
     let wide: Vec<HSTRING> = names.iter().map(|name| HSTRING::from(*name)).collect();
     let pointers: Vec<PCWSTR> = wide.iter().map(|value| PCWSTR(value.as_ptr())).collect();
     let mut ids = vec![0i32; names.len()];
-    unsafe {
-        dispatch
-            .GetIDsOfNames(
-                &GUID::zeroed(),
-                pointers.as_ptr(),
-                pointers.len() as u32,
-                LOCALE_NEUTRAL,
-                ids.as_mut_ptr(),
-            )
-            .with_context(|| format!("Unknown member(s): {}", names.join(", ")))?;
-    }
+    patiently(|| unsafe {
+        dispatch.GetIDsOfNames(
+            &GUID::zeroed(),
+            pointers.as_ptr(),
+            pointers.len() as u32,
+            LOCALE_NEUTRAL,
+            ids.as_mut_ptr(),
+        )
+    })?
+    .with_context(|| format!("Unknown member(s): {}", names.join(", ")))?;
     Ok(ids)
 }
 
@@ -147,31 +191,40 @@ fn invoke_raw(
         cNamedArgs: named_dispids.len() as u32,
     };
 
-    let mut result = VARIANT::default();
-    let mut excep = EXCEPINFO::default();
-    let mut arg_error = 0u32;
-
-    let outcome = unsafe {
-        dispatch.Invoke(
-            dispid_member,
-            &GUID::zeroed(),
-            LOCALE_NEUTRAL,
-            flags,
-            &params,
-            Some(&mut result),
-            Some(&mut excep),
-            Some(&mut arg_error),
-        )
-    };
-
-    if let Err(error) = outcome {
-        if let Some(description) = describe_exception(&excep) {
-            bail!("COM call failed: {description}");
+    // When Excel throws, the code of the reason is inside the exception.
+    let code = |(error, excep): &(windows::core::Error, EXCEPINFO)| {
+        if error.code() == DISP_E_EXCEPTION {
+            excep.scode as u32
+        } else {
+            error.code().0 as u32
         }
-        return Err(error).context("COM Invoke failed");
-    }
+    };
+    let outcome = patiently_by(code, || {
+        let mut result = VARIANT::default();
+        let mut excep = EXCEPINFO::default();
+        let mut arg_error = 0u32;
+        let outcome = unsafe {
+            dispatch.Invoke(
+                dispid_member,
+                &GUID::zeroed(),
+                LOCALE_NEUTRAL,
+                flags,
+                &params,
+                Some(&mut result),
+                Some(&mut excep),
+                Some(&mut arg_error),
+            )
+        };
+        match outcome {
+            Ok(()) => Ok(result),
+            Err(error) => Err((error, excep)),
+        }
+    })?;
 
-    Ok(result)
+    outcome.map_err(|(error, excep)| match describe_exception(&excep) {
+        Some(description) => anyhow!("COM call failed: {description}"),
+        None => anyhow::Error::new(error).context("COM Invoke failed"),
+    })
 }
 
 /// Reads a property with no arguments (`object.Name`).
@@ -190,8 +243,11 @@ pub fn get_property(dispatch: &IDispatch, name: &str) -> Result<VARIANT> {
 /// `getattr(obj, name, None)`. Returns `Ok(None)` when the member does not
 /// exist; a member that exists but fails to evaluate still returns `Err`.
 pub fn get_property_opt(dispatch: &IDispatch, name: &str) -> Result<Option<VARIANT>> {
-    let Ok(ids) = get_ids(dispatch, &[name]) else {
-        return Ok(None);
+    let ids = match get_ids(dispatch, &[name]) {
+        Ok(ids) => ids,
+        // A busy Excel has not said that there is no such member.
+        Err(error) if error.is::<ExcelBusy>() => return Err(error),
+        Err(_) => return Ok(None),
     };
     invoke_raw(
         dispatch,

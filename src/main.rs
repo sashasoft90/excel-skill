@@ -1,5 +1,7 @@
 // Two readers for VBA and Power Query: Excel automation on Windows, the workbook file
 // elsewhere. The latter is compiled for tests on Windows too, so both systems check it.
+#[cfg(any(windows, test))]
+mod busy;
 #[cfg(windows)]
 mod com;
 mod components;

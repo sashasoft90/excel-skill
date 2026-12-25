@@ -275,6 +275,11 @@ module — and reads UTF-8 as ANSI, so `src/import_file.rs` hands it a temporary
 and re-imported, so they land at the end and `workbook.json`'s
 `vba_components` order churns after every `import-vba`. Nothing is lost.
 
+**A busy Excel refuses calls** with `0x80010001`, `0x8001010A` or `0x800AC472` and has done
+nothing then, so `com.rs` makes the call again (`src/busy.rs`). It ends in the error
+`ExcelBusy`; do not wrap it in a message that blames something else, such as the Trust
+Center setting, which GitHub issue 1 was about.
+
 **A localized Excel rejects English formula strings.** COM calls that take a
 formula (`Names.Add`, `Range.Formula`) expect the argument separators and decimal
 mark of the Office UI language — on a German install `=0.19` is refused while

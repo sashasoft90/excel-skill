@@ -215,6 +215,10 @@ then `import-vba`. Only VBA is restored; sheet contents are not.
 - *"Unable to access the VBA project…"* — Excel's Trust Center setting **Trust
   access to the VBA project object model** is off. It must be enabled by the user;
   it cannot be set from the CLI.
+- *"Excel is busy and refused the call…"* — a dialog is open in Excel, a cell is being
+  edited, or Excel is still starting. The CLI has already tried again for 30 seconds. Ask
+  the user to finish that in Excel, then run the command again. The Trust Center setting
+  has nothing to do with it.
 - *"import-vba works only on Windows…"* — this is not Windows. Nothing was changed; the
   import has to be run on a machine with Excel.
 - *"the project is protected with a password"* / *"is encrypted with a password"* (Linux)

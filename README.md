@@ -239,6 +239,8 @@ excel_snapshot\
   cases remain: a control from another library, such as a TreeView, keeps data of its own
   that can change, and a `.frx` that cannot be read completely stays as Excel wrote it,
   with a warning.
+- **While Excel is busy**, with an open dialog or a cell being edited, it refuses every
+  call. The tool tries again for 30 seconds and then says so.
 
 ## Compatibility
 

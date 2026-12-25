@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use windows::Win32::System::Com::IDispatch;
 
+use crate::busy::ExcelBusy;
 use crate::com::{
     ComGuard, call_get, call_method, call_method_with_args, find_running_object, get_property,
     get_property_opt, put_property, to_dispatch, to_i32, to_string, var_bool, var_dispatch,
@@ -313,9 +314,16 @@ fn open_excel_workbook(
 }
 
 fn get_vb_project(workbook: &IDispatch) -> Result<IDispatch> {
-    to_dispatch(&get_property(workbook, "VBProject").context(
-        "Unable to access the VBA project. In Excel, enable 'Trust access to the VBA project object model' and make sure the workbook is not protected.",
-    )?)
+    let project = get_property(workbook, "VBProject").map_err(|error| {
+        // The setting has nothing to do with a busy Excel.
+        if error.is::<ExcelBusy>() {
+            return error;
+        }
+        error.context(
+            "Unable to access the VBA project. In Excel, enable 'Trust access to the VBA project object model' and make sure the workbook is not protected.",
+        )
+    })?;
+    to_dispatch(&project)
 }
 
 /// A component whose file has been read and found fit for import.
