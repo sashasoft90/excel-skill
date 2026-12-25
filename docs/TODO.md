@@ -4,99 +4,37 @@ Deferred work, with the findings that motivated it. Nothing here blocks a releas
 
 ---
 
-## Normalize exported `.frx` so UserForms stop churning in Git
+## Confirm the normalized `.frx` with Excel, then give the fixture a UserForm
 
-**Filed:** 2026-07-28 · **Priority:** low (cosmetic, but it undermines the whole
-point of the snapshot) · **Effort:** medium
+**Filed:** 2026-12-25 · **Priority:** medium · **Effort:** small, on Windows with Excel
 
-### Problem
+`src/frx.rs` makes the `.frx` of an unchanged form the same on every export. It was written
+and checked without Excel. Left to do on Windows:
 
-Every export rewrites the `.frx` resource of each UserForm with different bytes,
-even when the workbook has not been touched. Those files therefore show up as
-modified in `git status` after every export, which trains everyone to ignore
-binary changes in the snapshot — exactly the habit a diff-friendly export exists
-to prevent.
+- Export one workbook with forms twice: all `.frx` are equal.
+- `import-vba` from such a snapshot: every form is there and opens in the designer.
+- Export, import, export: `.frx` unchanged.
+- Then `tests/fixture.xlsm` can get a UserForm, and the golden test covers forms too. On
+  Linux it has to leave out what only Excel can write.
 
-This is Excel's own doing, not this repository's: two consecutive runs of the
-*same* CLI produce different `.frx` bytes. Both implementations are affected
-equally.
+### What is known about the format
 
-### Root cause — already investigated, do not re-derive
+- A `.frx` is a header of 24 bytes (`4c 42`, …) and then **an OLE compound file**. An
+  earlier version of this note said it was none, because the header hides the signature.
+- The time of the export, once found at offset `0x484`, is not a fixed field: it is the
+  modification time of the root entry in the directory. Storages inside, one for each frame
+  or page, have times too.
+- Strings are padded to 4 bytes, short values are aligned to their own size, and Excel fills
+  neither. Free sectors, free mini sectors and the ends of the last ones hold old memory as
+  well.
+- An earlier experiment with Excel showed that a `.frx` with time and padding set to zero is
+  imported without loss. Clearing the free sectors has not been tried with Excel; MS-CFB
+  leaves their content undefined.
+- 130 public `.frx` files and the 410 forms in 250 public macro workbooks parse to the last byte.
+  Of 63 pairs of neighbouring versions in their Git histories 17 became equal. Most of the
+  rest are real changes; one library control (MSComctl, data starting with `21 43 34 12`)
+  keeps writing different bytes. Its format is not documented, so it is left alone.
+- Dropping the `.frx` does not work: Excel then refuses to import the form.
 
-Two independent sources, confirmed by diffing two consecutive exports of an
-unmodified macro-enabled workbook containing UserForms:
-
-1. **An export timestamp.** An 8-byte Windows `FILETIME` at offset `0x484` holding
-   the moment the file was written. Verified by decoding it: the value matched the
-   file's own mtime to the millisecond. The offset was `0x484` in both forms
-   examined despite different file sizes, so it looks like a fixed header field —
-   confirm rather than assume.
-
-2. **Unzeroed string padding.** Strings in the form binary (font names, control
-   names) are length-prefixed and padded to a 4-byte boundary, and Excel leaves the
-   padding uninitialized. It carries fragments of whatever was in its buffer, so
-   the noise reads as scraps of unrelated text. The pattern, with string lengths
-   from the forms examined:
-
-   | string length | padding bytes | run A | run B |
-   |---|---|---|---|
-   | 6 (e.g. a font name) | 2 | `or` | `e ` |
-   | 6 (a control name) | 2 | `ag` | `e ` |
-   | 6 (another control) | 2 | `\x00\x00` | `Bu` |
-   | 11 (a longer control name) | 1 | `-` | `n` |
-
-   Note run B repeating `e ` while run A varies: whatever sat in the buffer stayed
-   constant for the length of one export and differed between exports.
-
-Scale: one form differed in 45 of 4120 bytes across 22 runs, another in 11 of 3096
-across 7 runs. One run is the timestamp; every other run is padding.
-
-The container is *not* an OLE compound file — it starts with `4c 42` (`LB`), the
-VBA form designer format, so compound-file tooling will not read it.
-
-### Two things already ruled out
-
-- **Dropping `.frx` from the snapshot does not work.** Importing a `.frm` without
-  its sibling `.frx` fails with *"property OleObjectBlob in \<form\> contains an
-  invalid file reference"*. The files are required for `import-vba` to restore
-  forms.
-- **Normalizing only the timestamp does not help.** It is a single run out of 22;
-  the padding keeps the file churning.
-
-### Why it is worth doing
-
-Zeroing the timestamp *and* the padding produces a `.frx` Excel still accepts:
-after such an import every component was present, the forms intact, and the form
-code came back byte-identical apart from the one blank line Excel inserts on any
-round-trip. So these bytes are genuinely ignored on read, and a normalizer is
-sound in principle rather than a gamble.
-
-### What to build
-
-A normalization pass applied to each `.frx` right after `VBComponent.Export`,
-before it is written into the snapshot:
-
-1. Zero the 8-byte `FILETIME` (locate it via the header layout, not a hardcoded
-   offset, unless the layout proves it is fixed).
-2. Walk the form's control records per **MS-OFORMS** and zero the alignment
-   padding that follows every length-prefixed string.
-
-The caveat that makes this medium rather than small effort: the investigation
-above located the padding by *diffing two exports*, which is a lab technique, not
-an algorithm. A shippable version has to find string boundaries from the format
-itself.
-
-### Acceptance criteria
-
-- Exporting the same unmodified workbook twice yields byte-identical `.frx`, so two
-  snapshots compare equal **without** the `-x "*.frx"` exclusion that `README.md` and
-  `CLAUDE.md` currently document.
-- `import-vba` from a normalized snapshot still restores every UserForm: same
-  component count, forms present, form code unchanged.
-- A round-trip export → import → export leaves `.frx` unchanged.
-- Once this lands, `tests/fixture.xlsm` can gain a UserForm and the golden test will
-  cover forms too — right now it deliberately has none.
-
-### References
-
-- [MS-OFORMS: Office Forms binary file formats](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/)
+References: [MS-OFORMS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/),
+[MS-CFB](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb/)

@@ -1,0 +1,11 @@
+{
+  "name": "Layout",
+  "path": "worksheets/Layout",
+  "state": "visible",
+  "dimensions": "A1:H12",
+  "max_row": 12,
+  "max_column": 8,
+  "has_structured_ranges": false,
+  "tables": [],
+  "pivot_ranges": []
+}

@@ -8,13 +8,32 @@ into the workbook.
 ## What it exports
 
 - VBA components into separate files under `macros\`
+- References, compile constants and the code of UserForms into `vba_project.json` and
+  `forms\`, to read and compare
 - Power Query queries into separate `.pq` files under `power_query\`
 - Defined names into `defined_names\data.json` with scope, formula, destinations and
   the rest of their attributes
+- Data connections and links to other workbooks into `connections.json`: where the data
+  comes from, the command, when it is refreshed. A saved password or token is **never**
+  written; see [Passwords and tokens](#passwords-and-tokens)
 - Per worksheet:
   - `sheet.json` with structural metadata, including pivot table ranges
   - `tables.json` with table content and calculated-column formulas
   - `data.json` with populated non-table cells
+  - `layout.json`: hidden rows and columns, merged cells, frozen panes, filters, protection
+    and which cells it leaves unlocked
+  - `links.json` and `comments.json`, threads included
+  - `conditional_formats.json` in the order in which Excel applies them, and
+    `validations.json`
+  - `number_formats.json`: the cells of each number format
+  - `cells.json` for what looks the same in `data.json`: a text `#N/A` and the error, a text
+    `=A1` and the formula, a number stored as text, array formulas, spaces around a text
+  - `pivot_tables.json`: source, rows, columns, filters, values, hidden items
+  - `charts.json`: type, series with their cells, titles, axes
+  - `shapes.json`: buttons, controls, shapes and pictures, with **the macro behind each**
+- Buttons the workbook adds to the ribbon into `ribbon\`
+
+A file is written only when there is something to say: no comments, no `comments.json`.
 
 This targets `.xlsm` and `.xlsx` workbooks.
 
@@ -25,7 +44,9 @@ This targets `.xlsm` and `.xlsx` workbooks.
 | `export`: sheets, tables, names, pivot ranges | yes | yes |
 | `export`: VBA modules, classes, document modules | yes | yes, read from the file |
 | `export`: Power Query | yes | yes, read from the file |
-| `export`: UserForms | yes | **no** — reported on stderr |
+| `export`: connections, layout, links, comments, shapes, formats, rules, pivot tables, charts | yes | yes, the same bytes |
+| `export`: references, code of UserForms as text | yes | yes, the same bytes |
+| `export`: UserForms that can be imported | yes | **no** — reported on stderr |
 | `import-vba` | yes | **no** — stops with an error, changes nothing |
 | `skill` | yes | yes |
 
@@ -107,9 +128,10 @@ file diffs.
 There is no Excel to ask, so VBA and Power Query are read from the workbook file. What
 that means:
 
-- **UserForms are left out.** A form needs its binary `.frx`, which only Excel can write,
-  and a `.frm` without it breaks the form on import. The export names the forms it left
-  out. `import-vba` does not touch them, so the workbook keeps them. A snapshot from
+- **UserForms cannot be imported from it.** A form needs its binary `.frx`, which only Excel
+  can write, and a `.frm` without it breaks the form on import. So the snapshot has the code
+  of a form only as text in `forms/`, where `import-vba` does not look, and the export names
+  these forms. `import-vba` does not touch them, so the workbook keeps them. A snapshot from
   Windows that holds the files of forms is not replaced: export into another folder.
 - **A project locked with a password is refused**, as it is on Windows. So are workbooks
   that need a password to open, and damaged ones. The previous snapshot stays in place.
@@ -121,6 +143,36 @@ that means:
   column or query.
 - **Macro files are in the code page of the workbook**, not UTF-8 — on both systems. For
   Western European text you may save them as UTF-8 too; otherwise keep the encoding.
+
+### Passwords and tokens
+
+A connection can hold a password, and a snapshot is made to be pushed. So:
+
+- `connections.json` says `<saved, not shown>` where a password or token is, and the export
+  names the connection on stderr. Everybody who has the workbook can still read it there.
+- Of a connection string only known, harmless settings show their value. Any other one is
+  `<not shown>`, and so is text that looks like a key. A change of such a value is not
+  visible in Git.
+- The name of the computer in an ODBC connection is left out: it changes with every person
+  who saves.
+- What people wrote themselves is exported as it is: VBA, Power Query, the ribbon, cells,
+  comments, the text on shapes and the arguments of a macro behind a button. The export
+  warns when a password or token seems to be written into a query or the ribbon; for the
+  rest it does not.
+- It recognizes a secret by its name (`password`, `token`, `key` ..., also in German and a
+  few other languages) or its look. Where the end of one is unclear, the rest of the line is
+  hidden too. One
+  passed to a stored procedure by position, `EXEC Report 'summer'`, has neither.
+
+### What is not exported
+
+A change of these does not show in the diff:
+
+- fonts, fills, borders and column widths, print settings
+- how a chart looks, beyond its type, series, titles and axes
+- slicers and timelines, the data model with its relationships and measures, what-if
+  scenarios, the pictures themselves
+- on Linux, the controls of a UserForm; its code and its own properties are there
 
 ### Encoding and line endings of macro files
 
@@ -158,6 +210,7 @@ commits any unsaved edits you had in it.
 ```text
 excel_snapshot\
   workbook.json
+  connections.json
   defined_names\
     data.json
   macros\
@@ -172,6 +225,8 @@ excel_snapshot\
       sheet.json
       tables.json
       data.json
+      layout.json
+      shapes.json
 ```
 
 ## Notes
@@ -193,10 +248,13 @@ excel_snapshot\
   rather than padding the file, since tables are routinely sized well beyond their
   content.
 - Dates are written as ISO-8601, and an elapsed-time format (`[h]:mm`) as seconds.
-- **UserForm `.frx` resources are not reproducible.** Excel's own exporter stamps a
-  timestamp into them and leaves string padding uninitialized, so they differ on
-  every export even when nothing changed. Workbooks with forms will show those files
-  as modified in Git; see [`docs/TODO.md`](docs/TODO.md).
+- **The `.frx` of an unchanged form stays the same.** Excel stamps the time of the export
+  into it and leaves scraps of memory between the values; the export sets both to zero. Two
+  cases remain: a control from another library, such as a TreeView, keeps data of its own
+  that can change, and a `.frx` that cannot be read completely stays as Excel wrote it,
+  with a warning.
+- **While Excel is busy**, with an open dialog or a cell being edited, it refuses every
+  call. The tool tries again for 30 seconds and then says so.
 
 ## Compatibility
 
@@ -233,9 +291,8 @@ workbook changed when nothing did.
 - **Byte-for-byte stability of the export between versions.** A minor release may
   change the snapshot; that is exactly what `format_version` is for. Pin the version
   if you need identical output over time.
-- **Reproducible `.frx`.** Excel's own exporter writes UserForm resources
-  differently on every run. Not a version guarantee this project can make — see
-  [`docs/TODO.md`](docs/TODO.md).
+- **Reproducible `.frx` in every case.** Controls from other libraries can write different
+  data on every run; see [Notes](#notes).
 - **The order of `vba_components` in `workbook.json` after an `import-vba`.** Excel
   moves re-imported components to the end of its collection. Nothing is lost.
 - **A library API.** This is a binary, not a crate to depend on. The Rust modules are

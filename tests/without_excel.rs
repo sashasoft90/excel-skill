@@ -40,7 +40,7 @@ impl Case {
         }
     }
 
-    /// Copies the fixture; each change replaces a part, or removes it when `None`.
+    /// Copies the fixture; each change replaces or adds a part, or removes it when `None`.
     fn with_parts(name: &str, changes: &[(&str, Option<Vec<u8>>)]) -> Self {
         let case = Self::new(name);
         let mut source = ZipArchive::new(File::open(fixture()).unwrap()).unwrap();
@@ -58,6 +58,15 @@ impl Case {
                 .start_file(part.name(), SimpleFileOptions::default())
                 .unwrap();
             target.write_all(&contents).unwrap();
+        }
+        for (name, contents) in changes {
+            if let Some(contents) = contents
+                && source.by_name(name).is_err()
+            {
+                let options = SimpleFileOptions::default();
+                target.start_file(*name, options).unwrap();
+                target.write_all(contents).unwrap();
+            }
         }
         target.finish().unwrap();
         case
@@ -96,6 +105,10 @@ impl Case {
         let beside = fs::read_dir(&self.root).unwrap().count();
         assert_eq!(beside, 2, "something was left beside the snapshot");
         stderr
+    }
+
+    fn json(&self, file: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.output.join(file)).unwrap()).unwrap()
     }
 
     fn manifest(&self, key: &str) -> Vec<(String, String)> {
@@ -282,7 +295,7 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
             ascii_module(
                 "BaseClass",
                 "UserForm1",
-                "Attribute VB_Name = \"UserForm1\"\r\n",
+                "Attribute VB_Name = \"UserForm1\"\r\nSub Go()\r\nEnd Sub\r\n",
             ),
         ],
     );
@@ -293,7 +306,17 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
         stderr.contains("UserForms are not in this snapshot: UserForm1"),
         "{stderr}"
     );
+    // Nothing of the form is where import-vba looks for modules.
     assert_eq!(case.files("macros"), ["Module1.bas"]);
+    assert_eq!(case.files("forms"), ["UserForm1.vba"]);
+    assert_eq!(
+        fs::read_to_string(case.output.join("forms/UserForm1.vba")).unwrap(),
+        "Sub Go()\nEnd Sub\n"
+    );
+    assert_eq!(
+        case.json("vba_project.json")["forms"],
+        serde_json::json!([{"name": "UserForm1", "code": "forms/UserForm1.vba"}])
+    );
     assert_eq!(
         case.manifest("vba_components"),
         [("Module1".to_string(), "macros/Module1.bas".to_string())]
@@ -302,6 +325,255 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
         fs::read_to_string(case.output.join("macros/Module1.bas")).unwrap(),
         "Attribute VB_Name = \"Module1\"\nSub A()\nEnd Sub\n"
     );
+}
+
+/// The first sheet of the fixture with more in it, and what that refers to.
+fn sheet_with(
+    before_cells: &str,
+    after_cells: &str,
+    relationships: &str,
+) -> [(&'static str, Option<Vec<u8>>); 2] {
+    let sheet = part("xl/worksheets/sheet1.xml")
+        .replace("<sheetData>", &format!("{before_cells}<sheetData>"))
+        .replace("</sheetData>", &format!("</sheetData>{after_cells}"));
+    let rels = part("xl/worksheets/_rels/sheet1.xml.rels").replace(
+        "</Relationships>",
+        &format!("{relationships}</Relationships>"),
+    );
+    [
+        ("xl/worksheets/sheet1.xml", Some(sheet.into_bytes())),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            Some(rels.into_bytes()),
+        ),
+    ]
+}
+
+/// As current Excel writes them: in the drawing without a macro, which is in the sheet.
+#[test]
+fn controls_show_their_macro_once() {
+    let controls = r#"<drawing r:id="d"/><mc:AlternateContent><mc:Choice Requires="x14"><controls>
+        <mc:AlternateContent><mc:Choice Requires="x14"><control shapeId="1025" r:id="c1" name="Button 1">
+          <controlPr macro="[0]!Refresh" altText="starts it"/></control></mc:Choice>
+          <mc:Fallback><control shapeId="1025" r:id="c1" name="Button 1"/></mc:Fallback></mc:AlternateContent>
+        <control shapeId="1026" r:id="c2" name="Drop Down 2"/>
+        <control shapeId="1027" r:id="c3" name="CommandButton1"/>
+        </controls></mc:Choice></mc:AlternateContent>"#;
+    let relationships = r#"<Relationship Id="d" Type="x/drawing" Target="../drawings/drawing1.xml"/>
+        <Relationship Id="c1" Type="x/ctrlProp" Target="../ctrlProps/ctrlProp1.xml"/>
+        <Relationship Id="c2" Type="x/ctrlProp" Target="/xl/ctrlProps/ctrlProp2.xml"/>
+        <Relationship Id="c3" Type="x/control" Target="../activeX/activeX1.xml"/>"#;
+    let drawing = r#"<wsDr><mc:AlternateContent><mc:Choice Requires="a14"><twoCellAnchor>
+        <from><col>1</col><row>1</row></from><to><col>3</col><row>4</row></to>
+        <sp macro="" textlink=""><nvSpPr><cNvPr id="1025" name="Button 1" hidden="1"/></nvSpPr>
+        <spPr><prstGeom prst="rect"/></spPr><txBody><p><r><t>Go </t></r><r><t>on</t></r></p></txBody></sp>
+        </twoCellAnchor></mc:Choice><mc:Fallback/></mc:AlternateContent>
+        <oneCellAnchor><from><col>0</col><row>0</row></from><grpSp><nvGrpSpPr><cNvPr id="5" name="Group"/></nvGrpSpPr>
+        <pic macro="[0]!Logo"><nvPicPr><cNvPr id="6" name="Logo"><hlinkClick r:id="l"/></cNvPr></nvPicPr>
+        <blipFill><blip r:embed="i"/></blipFill></pic></grpSp></oneCellAnchor></wsDr>"#;
+    let drawing_rels = r#"<Relationships><Relationship Id="i" Type="x/image" Target="../media/image1.png"/>
+        <Relationship Id="l" Type="x/hyperlink" Target="https://u:Zq7-Hafen!@host/" TargetMode="External"/></Relationships>"#;
+    let [sheet, rels] = sheet_with("", controls, relationships);
+    let new = |name, text: &str| (name, Some(text.as_bytes().to_vec()));
+    let case = Case::with_parts(
+        "controls",
+        &[
+            sheet,
+            rels,
+            new("xl/drawings/drawing1.xml", drawing),
+            new("xl/drawings/_rels/drawing1.xml.rels", drawing_rels),
+            new("xl/media/image1.png", "123456789"),
+            new(
+                "xl/ctrlProps/ctrlProp1.xml",
+                r#"<formControlPr objectType="Button" lockText="1"/>"#,
+            ),
+            new(
+                "xl/ctrlProps/ctrlProp2.xml",
+                r#"<formControlPr objectType="Drop" fmlaLink="$E$1" fmlaRange="$F$1:$F$9" val="2"/>"#,
+            ),
+            new(
+                "xl/activeX/activeX1.xml",
+                r#"<ax:ocx ax:classid="{D7053240-CE69-11CD-A777-00DD01143C57}"/>"#,
+            ),
+        ],
+    );
+    let stderr = case.export_ok();
+    assert!(stderr.contains("on the sheet 'Table'"), "{stderr}");
+    assert_eq!(
+        case.json("worksheets/Table/shapes.json"),
+        serde_json::json!([
+            {"name": "Button 1", "type": "button", "cells": "B2:D5", "text": "Go on",
+             "macro": "Refresh", "alternative_text": "starts it"},
+            {"name": "Group", "type": "group", "cells": "A1", "shapes": [
+                {"name": "Logo", "type": "picture", "macro": "Logo",
+                 "link": "https://u:<saved, not shown>@host/", "image_crc32": "cbf43926"}]},
+            {"name": "Drop Down 2", "type": "drop-down", "linked_cell": "$E$1", "items_from": "$F$1:$F$9"},
+            {"name": "CommandButton1", "type": "ActiveX button"}
+        ])
+    );
+}
+
+#[test]
+fn a_thread_of_comments_replaces_its_note() {
+    let relationships = r#"<Relationship Id="c" Type="x/comments" Target="../comments1.xml"/>
+        <Relationship Id="t" Type="x/threadedComment" Target="../threadedComments/threadedComment1.xml"/>"#;
+    let [sheet, rels] = sheet_with("", "", relationships);
+    let book_rels = part("xl/_rels/workbook.xml.rels").replace(
+        "</Relationships>",
+        r#"<Relationship Id="p" Type="x/person" Target="persons/person.xml"/></Relationships>"#,
+    );
+    let new = |name, text: &str| (name, Some(text.as_bytes().to_vec()));
+    let case = Case::with_parts(
+        "thread",
+        &[
+            sheet,
+            rels,
+            new("xl/_rels/workbook.xml.rels", &book_rels),
+            new(
+                "xl/persons/person.xml",
+                r#"<personList><person displayName="Ada" id="{1}" userId="secret-id"/></personList>"#,
+            ),
+            new(
+                "xl/comments1.xml",
+                r#"<comments><authors><author>Bo</author></authors><commentList>
+                <comment ref="C9" authorId="0"><text><r><t>Bo:</t></r><r><t>
+note</t></r></text></comment>
+                <comment ref="B2" authorId="0"><text><t>[Threaded comment]</t></text></comment></commentList></comments>"#,
+            ),
+            new(
+                "xl/threadedComments/threadedComment1.xml",
+                r#"<ThreadedComments>
+                <threadedComment ref="B2" dT="2026-01-01T00:00:00" personId="{1}" id="{a}" done="1"><text>Why?</text></threadedComment>
+                <threadedComment ref="B2" personId="{1}" id="{b}" parentId="{a}"><text>So.</text></threadedComment></ThreadedComments>"#,
+            ),
+        ],
+    );
+    assert_eq!(case.export_ok(), "");
+    assert_eq!(
+        case.json("worksheets/Table/comments.json"),
+        serde_json::json!([
+            {"cell": "B2", "resolved": true, "thread": [
+                {"author": "Ada", "text": "Why?"}, {"author": "Ada", "text": "So."}]},
+            {"cell": "C9", "author": "Bo", "text": "Bo:\nnote"}
+        ])
+    );
+}
+
+/// Made up, and unlike anything else in the output.
+const PASSWORD: &str = "Zq7-Hafen!";
+
+fn assert_nowhere(folder: &Path, secret: &str) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            assert_nowhere(&path, secret);
+            continue;
+        }
+        let contents = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&contents);
+        assert!(
+            !text.contains(secret),
+            "{} holds the secret",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn an_error_in_a_damaged_part_does_not_quote_it() {
+    let connections = r#"<connections><connection id="1" name="a"><dbPr connection="Password=ab&Zq7Hafen;Server=x"/></connection></connections>"#;
+    let case = Case::with_parts(
+        "damaged-connections",
+        &[("xl/connections.xml", Some(connections.into()))],
+    );
+    let stderr = case.export_refused();
+    assert!(stderr.contains("xl/connections.xml is damaged"), "{stderr}");
+    assert!(!stderr.contains("Zq7"), "{stderr}");
+}
+
+#[test]
+fn a_pivot_table_names_the_workbook_it_reads() {
+    let relationships =
+        r#"<Relationship Id="p" Type="x/pivotTable" Target="../pivotTables/pivotTable9.xml"/>"#;
+    let [sheet, rels] = sheet_with("", "", relationships);
+    let new = |name, text: &str| (name, Some(text.as_bytes().to_vec()));
+    let case = Case::with_parts(
+        "pivot-source",
+        &[
+            sheet,
+            rels,
+            new(
+                "xl/pivotTables/pivotTable9.xml",
+                r#"<pivotTableDefinition name="P"><location ref="F1:G2"/></pivotTableDefinition>"#,
+            ),
+            new(
+                "xl/pivotTables/_rels/pivotTable9.xml.rels",
+                r#"<Relationships><Relationship Id="r" Type="x/pivotCacheDefinition" Target="/xl/pivotCache/pivotCacheDefinition9.xml"/></Relationships>"#,
+            ),
+            new(
+                "xl/pivotCache/pivotCacheDefinition9.xml",
+                r#"<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="Data" r:id="w"/></cacheSource></pivotCacheDefinition>"#,
+            ),
+            new(
+                "xl/pivotCache/_rels/pivotCacheDefinition9.xml.rels",
+                r#"<Relationships><Relationship Id="w" Type="x/externalLinkPath" Target="Prices.xlsx" TargetMode="External"/></Relationships>"#,
+            ),
+        ],
+    );
+    case.export_ok();
+    assert_eq!(
+        case.json("worksheets/Table/pivot_tables.json")[0]["source"],
+        serde_json::json!({"type": "worksheet", "sheet": "Data", "range": "A1:B9", "workbook": "Prices.xlsx"})
+    );
+}
+
+#[test]
+fn a_saved_password_is_reported_but_never_shown() {
+    let connections = format!(
+        r#"<connections>
+        <connection id="1" name="Sales" type="1" savePassword="1" refreshOnLoad="1" interval="30">
+          <dbPr connection="DRIVER={{SQL Server}};SERVER=db1;UID=u;PWD={PASSWORD}" command="SELECT 1"/></connection>
+        <connection id="2" name="Web" type="4">
+          <webPr url="https://user:{PASSWORD}@host/a?token={PASSWORD}" post="password={PASSWORD}"/></connection>
+        <connection id="3" name="Feed" type="100"><extLst><ext><x15:connection id="">
+          <x15:dataFeedPr connection="Data Source=https://host/f;Password=&quot;{PASSWORD}&quot;"/>
+          </x15:connection></ext></extLst></connection>
+        <connection id="4" name="Query" type="5"><dbPr connection="Provider=a;Data Source=b"
+          command="EXEC p @password='{PASSWORD}'"/>
+          <parameters><parameter name="Token" parameterType="value" string="{PASSWORD}"/></parameters></connection>
+        <connection id="5" name="Harmless" type="5"><dbPr connection="Provider=a;Data Source=b" command="T" commandType="3"/></connection>
+        </connections>"#
+    );
+    let case = Case::with_parts(
+        "password",
+        &[("xl/connections.xml", Some(connections.into_bytes()))],
+    );
+    let output = case.export();
+    assert!(output.status.success());
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains(PASSWORD));
+    }
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("in these connections: Sales, Web, Feed, Query."),
+        "{stderr}"
+    );
+    assert_nowhere(&case.root.join("snapshot"), PASSWORD);
+
+    let shown = case.json("connections.json");
+    assert_eq!(
+        shown["connections"][0],
+        serde_json::json!({
+            "name": "Sales",
+            "type": "ODBC",
+            "connection": ["DRIVER=SQL Server", "SERVER=db1", "UID=u", "PWD=<saved, not shown>"],
+            "command": ["SELECT 1"],
+            "save_password": true,
+            "refresh_on_open": true,
+            "refresh_every_minutes": 30
+        })
+    );
+    assert_eq!(shown["connections"][4]["command_type"], "table");
 }
 
 fn part(name: &str) -> String {
@@ -424,6 +696,14 @@ fn text_that_import_would_misread_is_reported() {
         let case = Case::with_parts(&format!("misread-{index}"), &[(VBA_PART, Some(project))]);
         assert_eq!(case.export_ok().contains("garble"), reported);
     }
+}
+
+#[test]
+fn a_token_in_a_query_is_reported() {
+    let section = r#"section Section1; shared A = [Token = "abc1"]; shared B = [Token = A];"#;
+    let case = Case::with_parts("token", &[(QUERY_PART, Some(data_mashup(section)))]);
+    let stderr = case.export_ok();
+    assert!(stderr.contains("into these queries: A.") && !stderr.contains("abc1"));
 }
 
 #[test]

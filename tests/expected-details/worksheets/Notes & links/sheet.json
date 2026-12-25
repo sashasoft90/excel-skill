@@ -1,0 +1,11 @@
+{
+  "name": "Notes & links",
+  "path": "worksheets/Notes & links",
+  "state": "visible",
+  "dimensions": "A1:C5",
+  "max_row": 5,
+  "max_column": 3,
+  "has_structured_ranges": false,
+  "tables": [],
+  "pivot_ranges": []
+}

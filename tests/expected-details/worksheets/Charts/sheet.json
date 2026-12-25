@@ -1,0 +1,11 @@
+{
+  "name": "Charts",
+  "path": "worksheets/Charts",
+  "state": "visible",
+  "dimensions": "A1:C4",
+  "max_row": 4,
+  "max_column": 3,
+  "has_structured_ranges": false,
+  "tables": [],
+  "pivot_ranges": []
+}

@@ -63,12 +63,15 @@ Two layers, and the split matters:
   defined names, sheet metadata, cell typing, line endings, ordering) shows up only
   in the finished snapshot, not in a helper. On Windows it needs Excel and takes a few
   seconds; on Linux it needs nothing.
+- **`tests/details.xlsx`** is a second workbook, written by `tests/make_details.py`, for
+  what `src/details` exports. A unit test compares those files on both systems without
+  Excel; the golden test compares its whole export, on Linux only.
 - **`tests/without_excel.rs`** (not on Windows) runs the binary on workbooks made in the
   test: forms, locked and damaged projects, other code pages, several queries.
 - **`tests/install.sh`** runs `install.sh` against a local fake release.
 
-The fixture has no UserForms on purpose: Excel writes `.frx` resources
-non-reproducibly, so a fixture with forms could not be compared byte for byte.
+The fixture has no UserForms yet: `src/frx.rs` makes `.frx` comparable, but that has to be
+confirmed with Excel first (`docs/TODO.md`).
 
 When you intend to change the output format, regenerate the snapshot with
 `task accept-snapshot` and **review that diff carefully** — it is the only thing
@@ -144,14 +147,18 @@ which of the three a field comes from tells you where to look when it is wrong:
 2. **The xlsx package itself** (`src/package.rs`) — what umya does not expose:
    the full attribute set of defined names, pivot table ranges, and which cells hold
    an empty string. Reads the zip and its XML directly.
+   `src/details/` builds on it: everything a person can change beyond values, tables, names
+   and code, one module per kind. It never uses COM, and it writes a file only when there
+   is something in it.
 3. **VBA components and Power Query**, which are not in the file's XML in a readable
    form. Two implementations, chosen at compile time:
    - Windows: **Excel COM automation** (`src/excel.rs` over `src/com.rs`). `com.rs`
      implements late-bound `IDispatch` by hand (`get_property` / `put_property` /
      `call_method` / `call_method_with_args` / `call_get`).
    - elsewhere: **the file** (`src/workbook_file.rs`) — `src/ovba.rs` reads
-     `vbaProject.bin` (MS-OVBA), `src/mashup.rs` the `DataMashup` part (MS-QDEFF). Both
-     are compiled for unit tests on Windows as well.
+     `vbaProject.bin` (MS-OVBA), `src/mashup.rs` the `DataMashup` part (MS-QDEFF).
+     `mashup.rs` is compiled for unit tests on Windows as well; `ovba.rs` also reads the
+     references and the code of forms there, so both systems write the same.
    - `src/components.rs` holds what both write into the manifest.
 
 `workbook.json` is the manifest tying the phases together: worksheet list plus the
@@ -164,6 +171,8 @@ manifest to know which files map to which components.
 snapshot\
   workbook.json               # manifest: worksheets, vba_components, power_queries
   defined_names\data.json
+  connections.json            # only when there are any, like every file from src/details
+  vba_project.json forms\<Form>.vba   # references, code of forms; src/details/vba.rs
   macros\<Component>.bas|.cls|.frm(+.frx)
   power_query\<Query>.pq
   worksheets\<SheetName>\
@@ -171,6 +180,9 @@ snapshot\
     tables.json               # table content + calculated-column references + overrides
     data.json                 # populated cells outside any table
     <TableName>\<Column>.txt  # one calculated-column formula per file
+    layout.json links.json comments.json shapes.json cells.json number_formats.json
+    conditional_formats.json validations.json pivot_tables.json charts.json  # src/details
+  ribbon\*.xml
 ```
 
 The output directory is **replaced as a whole on every run** — that is deliberate, so items deleted in Excel disappear from Git too. `src/snapshot_dir.rs` writes the new one beside the old one and swaps them only when it is complete; nothing else may delete or write into the output directory. Don't change it to a merge/update strategy.
@@ -191,7 +203,8 @@ What `workbook_file.rs` cannot reproduce it refuses or reports on stderr:
 
 - **UserForms** get no file and no manifest entry. `import-vba` removes the old form
   before it imports the new one, so a `.frm` without a valid `.frx` destroys the form.
-  Never write one to make the snapshot look complete. An existing snapshot with form
+  Never write one to make the snapshot look complete: the code of forms goes to `forms\`
+  under another suffix, and not into `vba_components`. An existing snapshot with form
   files is not replaced.
 - **A locked project is an error**, although the source is readable in the file: Excel
   refuses it on Windows, and the lock is somebody's decision.
@@ -213,6 +226,10 @@ free of the prefix — see `excel_path_string` in `src/excel.rs`.
 **`Workbooks.Open` needs its filename positional.** Passing `Filename` as a named
 COM argument fails; the optional flags must be named. Hence
 `call_method_with_args`, which takes both.
+
+**umya panics on ordinary workbooks**, on any icon set in a conditional format for
+example. That is why it gets a copy with only cells and tables in it (`src/slim.rs`). When
+you need something else from a workbook, read it in `src/details`, not through umya.
 
 **umya-spreadsheet surprises**, all verified against 2.3.3. The middle three are
 worked around by reading the xlsx package directly in `src/package.rs`; the others
@@ -243,11 +260,10 @@ ISO-8601 strings, an elapsed-time format becomes seconds as a float, and
 `yy/mm/dd@` is still a date). Don't "clean up" that classification — it is
 deliberate, and `tests/expected` encodes it.
 
-**`.frx` exports are not reproducible.** Excel's `VBComponent.Export` writes
-different bytes for UserForm resources on every run; two consecutive runs of the
-*same* CLI differ. Exclude them when comparing snapshots. The cause is an export
-timestamp plus unzeroed string padding — investigated in full in `docs/TODO.md`,
-including what has already been ruled out. Read that before touching `.frx`.
+**A `.frx` as Excel writes it differs on every run**: a time, and old memory in padding and
+free space. `src/frx.rs` sets that to zero, and only if it can read the whole file; a file
+it does not understand stays untouched, because a broken `.frx` destroys the form on import.
+Never "repair" one. `docs/TODO.md` has what is known and what still needs a run with Excel.
 
 **Excel writes macro files with CRLF, `tests/expected` has LF.** Git normalized them on
 commit, so the repository never shows it. The Linux export writes LF, equal to what is
@@ -259,12 +275,23 @@ module — and reads UTF-8 as ANSI, so `src/import_file.rs` hands it a temporary
 and re-imported, so they land at the end and `workbook.json`'s
 `vba_components` order churns after every `import-vba`. Nothing is lost.
 
+**A busy Excel refuses calls** with `0x80010001`, `0x8001010A` or `0x800AC472` and has done
+nothing then, so `com.rs` makes the call again (`src/busy.rs`). It ends in the error
+`ExcelBusy`; do not wrap it in a message that blames something else, such as the Trust
+Center setting, which GitHub issue 1 was about.
+
 **A localized Excel rejects English formula strings.** COM calls that take a
 formula (`Names.Add`, `Range.Formula`) expect the argument separators and decimal
 mark of the Office UI language — on a German install `=0.19` is refused while
 `=19` is accepted. Excel's COM error messages come back localized too, so don't
 match on their text. Keep test fixtures free of decimal separators, or build
 formulas via `FormulaR1C1`.
+
+**A password must not reach the snapshot.** Everything that comes from a connection or an
+address goes through `src/secrets.rs`. A connection string is an allowlist: a setting that
+is not known to be harmless is hidden. Never print such a value in an error either. A new
+source of free text (a parameter, a query, a link) needs the same treatment and a test
+with a made-up password.
 
 ## Conventions
 

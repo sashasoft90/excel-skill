@@ -18,11 +18,12 @@ use zip::result::ZipError;
 
 use crate::components::{
     DOCUMENT_MODULE, FORM, PowerQueryEntry, VbaComponentEntry, component_suffix,
-    component_type_name,
+    component_type_name, warn_about_secrets_in_queries,
 };
 use crate::mashup::{self, QUERY_LIMIT, Query};
 use crate::ovba::{self, Project};
 use crate::package::{attribute, read_limited};
+use crate::secrets;
 use crate::{make_safe_filename, uniquify_filename, write_text};
 
 /// For the VBA project, and again for all custom XML parts together. Far above real ones.
@@ -32,7 +33,7 @@ const COMPOUND_FILE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 
 
 /// What Excel automation would have been asked for, already read into memory.
 pub struct WorkbookSources {
-    project: Option<Project>,
+    pub project: Option<Project>,
     queries: Vec<Query>,
 }
 
@@ -156,7 +157,8 @@ impl WorkbookSources {
             eprintln!(
                 "warning: UserForms are not in this snapshot: {}.\n\
                  warning: only Excel can write the .frx file a form needs. import-vba leaves these forms\n\
-                 warning: as they are in the workbook. Export on Windows to have them in the snapshot.",
+                 warning: as they are in the workbook. Export on Windows to have them in the snapshot.\n\
+                 warning: their code is in forms/, to read and compare only.",
                 forms.join(", ")
             );
         }
@@ -178,7 +180,11 @@ impl WorkbookSources {
 
         let mut exported = Vec::new();
         let mut seen_files = HashSet::new();
+        let mut with_secret = Vec::new();
         for query in &self.queries {
+            if secrets::is_written_into(&query.formula) {
+                with_secret.push(query.name.clone());
+            }
             let file_name =
                 uniquify_filename(make_safe_filename(&query.name, ".pq"), &mut seen_files);
             write_text(&power_query_dir.join(&file_name), &query.formula)
@@ -188,6 +194,7 @@ impl WorkbookSources {
                 path: format!("power_query/{file_name}"),
             })?);
         }
+        warn_about_secrets_in_queries(&with_secret);
         Ok(exported)
     }
 }

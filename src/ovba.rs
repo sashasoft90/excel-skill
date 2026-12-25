@@ -1,4 +1,5 @@
-//! Reads VBA source out of `vbaProject.bin` without Excel, per MS-OVBA.
+//! Reads VBA source out of `vbaProject.bin` without Excel, per MS-OVBA. On Windows Excel
+//! exports the modules, and only the references and the code of forms come from here.
 //!
 //! The part is a compound file. Its `VBA/dir` stream lists the modules, each module has
 //! a stream whose tail is the compressed source, and the `PROJECT` stream is a text file
@@ -33,6 +34,28 @@ pub struct Project {
     pub code_page: u16,
     /// In project order, which is the order of Excel's `VBComponents`.
     pub modules: Vec<Module>,
+    /// These, like all bytes here, are in the project's code page; see [`Project::text`].
+    pub name: Vec<u8>,
+    pub description: Vec<u8>,
+    /// Constants for conditional compilation, `A = 1 : B = 2`.
+    pub constants: Vec<u8>,
+    pub references: Vec<Reference>,
+}
+
+/// A library or project from Tools > References.
+#[derive(Default)]
+pub struct Reference {
+    pub name: Vec<u8>,
+    /// The LibidReference or ProjectReference of MS-OVBA 2.1.1.8 and 2.1.1.12.
+    pub library: Vec<u8>,
+}
+
+impl Project {
+    /// For reading only: what the code page does not know becomes a replacement character.
+    pub fn text(&self, bytes: &[u8]) -> String {
+        let encoding = encoding_for(self.code_page).unwrap_or(encoding_rs::WINDOWS_1252);
+        encoding.decode_without_bom_handling(bytes).0.into_owned()
+    }
 }
 
 pub struct Module {
@@ -41,13 +64,20 @@ pub struct Module {
     pub component_type: i32,
     /// The source as stored: CRLF, in the project's code page, attributes included.
     source: Vec<u8>,
+    /// Of a form the text that a `.frm` starts with, otherwise empty.
+    pub designer: Vec<u8>,
 }
 
 impl Module {
+    pub fn source(&self) -> &[u8] {
+        &self.source
+    }
+
     /// The bytes `VBComponent.Export` writes for a module or class, with LF newlines.
     ///
     /// The text stays in the project's code page, because that is what Excel writes and
     /// what it expects back on import. Not meaningful for a form.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn exported_source(&self) -> Vec<u8> {
         let mut exported = Vec::with_capacity(self.source.len() + CLASS_HEADER.len());
         if self.component_type != STANDARD_MODULE {
@@ -119,16 +149,28 @@ fn read_project_within(bytes: Vec<u8>, mut remaining: usize) -> Result<Project> 
             None if entry.is_procedural => STANDARD_MODULE,
             None => bail!("module '{name}' is missing from the PROJECT stream"),
         };
+        let designer = match component_type {
+            // An unusual form without this text is still a form with code.
+            FORM => {
+                read_stream(&mut file, &format!("/{stream_name}/\u{3}VBFrame")).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         modules.push(Module {
             name,
             component_type,
             source,
+            designer,
         });
     }
 
     Ok(Project {
         code_page: directory.code_page,
         modules,
+        name: directory.name,
+        description: directory.description,
+        constants: directory.constants,
+        references: directory.references,
     })
 }
 
@@ -258,16 +300,24 @@ struct DirectoryModule {
     is_procedural: bool,
 }
 
+#[derive(Default)]
 struct Directory {
     code_page: u16,
     modules: Vec<DirectoryModule>,
+    name: Vec<u8>,
+    description: Vec<u8>,
+    constants: Vec<u8>,
+    references: Vec<Reference>,
 }
 
 impl Directory {
     fn parse(mut data: &[u8]) -> Result<Self> {
-        let mut code_page = 1252;
+        let mut directory = Self {
+            code_page: 1252,
+            ..Default::default()
+        };
         let mut declared_modules = None;
-        let mut modules: Vec<DirectoryModule> = Vec::new();
+        let mut references = ReferenceReader::default();
 
         loop {
             let id = take_u16(&mut data)?;
@@ -276,15 +326,22 @@ impl Directory {
             let body = take(&mut data, if id == 0x0009 { 6 } else { size })?;
 
             match id {
-                0x0003 => code_page = u16_of(body)?,
+                0x0003 => directory.code_page = u16_of(body)?,
+                0x0004 => directory.name = body.to_vec(),
+                0x0005 => directory.description = body.to_vec(),
+                0x000C => directory.constants = body.to_vec(),
+                0x0016 | 0x000D | 0x000E | 0x0033 | 0x002F | 0x0030 => {
+                    references.read(id, body)?;
+                }
                 0x000F => declared_modules = Some(usize::from(u16_of(body)?)),
                 0x0010 => break,
-                0x0019 => modules.push(DirectoryModule {
+                0x0019 => directory.modules.push(DirectoryModule {
                     name: body.to_vec(),
                     ..Default::default()
                 }),
                 0x0047 | 0x001A | 0x0032 | 0x0031 | 0x0021 => {
-                    let module = modules
+                    let module = directory
+                        .modules
                         .last_mut()
                         .context("module record before any module")?;
                     match id {
@@ -303,12 +360,13 @@ impl Directory {
         }
 
         ensure!(
-            declared_modules == Some(modules.len()),
+            declared_modules == Some(directory.modules.len()),
             "{} modules found, {} declared",
-            modules.len(),
+            directory.modules.len(),
             declared_modules.unwrap_or(0)
         );
-        Ok(Self { code_page, modules })
+        directory.references = references.found;
+        Ok(directory)
     }
 
     /// Prefers the UTF-16 form of a name, which needs no code page.
@@ -327,6 +385,62 @@ impl Directory {
             .with_context(|| format!("unsupported code page {}", self.code_page))?;
         Ok(encoding.decode_without_bom_handling(bytes).0.into_owned())
     }
+}
+
+/// Puts together the records of one reference (MS-OVBA 2.3.4.2.2).
+#[derive(Default)]
+struct ReferenceReader {
+    found: Vec<Reference>,
+    /// The name of the next reference.
+    name: Option<Vec<u8>>,
+    /// Inside a reference to a control library, which has up to three identifiers: the
+    /// original one, one for a generated copy with a path of this computer, and a last one.
+    in_control: bool,
+    has_original: bool,
+}
+
+impl ReferenceReader {
+    fn read(&mut self, id: u16, mut body: &[u8]) -> Result<()> {
+        match id {
+            // Inside a control reference it is the name of the generated copy.
+            0x0016 if self.in_control => {}
+            0x0016 => {
+                self.name = Some(body.to_vec());
+                self.has_original = false;
+            }
+            0x0033 => {
+                self.add(body);
+                self.has_original = true;
+            }
+            0x002F => self.in_control = true,
+            0x0030 => {
+                self.in_control = false;
+                if !self.has_original {
+                    let library = sized(&mut body)?;
+                    self.add(library);
+                }
+                self.has_original = false;
+            }
+            _ => {
+                let library = sized(&mut body)?;
+                self.add(library);
+            }
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, library: &[u8]) {
+        self.found.push(Reference {
+            name: self.name.take().unwrap_or_default(),
+            library: library.to_vec(),
+        });
+    }
+}
+
+/// Bytes that follow their own length.
+fn sized<'a>(data: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let size = take_u32(data)? as usize;
+    take(data, size)
 }
 
 fn encoding_for(code_page: u16) -> Option<&'static Encoding> {
@@ -440,6 +554,7 @@ mod tests {
             name: "M".to_string(),
             component_type,
             source: source.as_bytes().to_vec(),
+            designer: Vec::new(),
         };
         String::from_utf8(module.exported_source()).unwrap()
     }
@@ -515,8 +630,11 @@ mod tests {
     #[test]
     fn a_name_without_utf16_uses_the_code_page() {
         let text = |code_page, bytes: &[u8]| {
-            let modules = Vec::new();
-            Directory { code_page, modules }.text(&[], bytes)
+            let directory = Directory {
+                code_page,
+                ..Default::default()
+            };
+            directory.text(&[], bytes)
         };
         assert_eq!(text(1251, b"\xCB1").unwrap(), "Л1");
         assert_eq!(text(437, b"Module1").unwrap(), "Module1");
@@ -551,6 +669,13 @@ mod tests {
     fn reads_the_fixture_like_excel() {
         let project = read_project(fixture_project()).unwrap();
         assert_eq!(project.code_page, 1252);
+
+        let references: Vec<_> = project
+            .references
+            .iter()
+            .map(|reference| project.text(&reference.name))
+            .collect();
+        assert_eq!(references, ["stdole", "Office"]);
 
         let names: Vec<_> = project.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(

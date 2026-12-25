@@ -1,24 +1,33 @@
 // Two readers for VBA and Power Query: Excel automation on Windows, the workbook file
 // elsewhere. The latter is compiled for tests on Windows too, so both systems check it.
+#[cfg(any(windows, test))]
+mod busy;
 #[cfg(windows)]
 mod com;
 mod components;
+mod details;
 #[cfg(windows)]
 mod excel;
+#[cfg(any(windows, test))]
+mod frx;
 #[cfg(any(windows, test))]
 mod import_file;
 #[cfg(any(not(windows), test))]
 mod mashup;
-#[cfg(any(not(windows), test))]
 mod ovba;
 mod package;
+mod ranges;
+mod secrets;
 mod skill;
+mod slim;
 mod snapshot_dir;
 #[cfg(not(windows))]
 mod workbook_file;
+mod xml;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -81,7 +90,7 @@ const SECONDS_PER_DAY: f64 = 86_400.0;
 /// Bump this whenever the exported files change shape, so an older binary refuses a
 /// newer snapshot instead of silently rewriting it in the old format. It is written
 /// into `workbook.json`, which is the only place a reader can find it.
-const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+const SNAPSHOT_FORMAT_VERSION: u32 = 2;
 
 #[derive(Parser)]
 #[command(
@@ -185,6 +194,8 @@ struct WorkbookManifest {
     /// upgrades, which is how a version change becomes visible in Git history.
     generated_by: String,
     workbook: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<Value>,
     worksheets: Vec<WorksheetEntry>,
     vba_components: Vec<Value>,
     power_queries: Vec<Value>,
@@ -337,13 +348,66 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
     let sources = workbook_file::WorkbookSources::read(workbook_path)?;
     #[cfg(not(windows))]
     sources.refuse_to_drop_forms(output_dir)?;
-    let workbook = read_spreadsheet(workbook_path)?;
-    // Read the package itself for what umya cannot report; see the `package` module.
-    let parts = package::read(workbook_path)?;
-
     // From here on everything goes into the new folder.
     let previous_dir = output_dir;
     let output_dir = snapshot.path();
+    let mut manifest = export_files(workbook_path, output_dir)?;
+
+    #[cfg(windows)]
+    {
+        let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
+        manifest.vba_components = com_artifacts.vba_components;
+        manifest.power_queries = com_artifacts.power_queries;
+        export_vba_project(workbook_path, output_dir);
+    }
+    #[cfg(not(windows))]
+    {
+        manifest.vba_components = sources.export_vba_components(output_dir)?;
+        manifest.power_queries = sources.export_power_queries(output_dir)?;
+        if let Some(project) = &sources.project {
+            details::export_vba_project(project, output_dir)?;
+        }
+    }
+
+    write_json(&output_dir.join("workbook.json"), &manifest)?;
+    // Must happen before the old snapshot is replaced — that destroys the evidence.
+    warn_on_format_change(previous_dir);
+    snapshot.replace_previous()
+}
+
+/// References and the code of forms, from the file as on Linux. Excel has exported the
+/// modules already, so a project this reader does not understand is no reason to fail.
+#[cfg(windows)]
+fn export_vba_project(workbook_path: &Path, output_dir: &Path) {
+    let export = || -> Result<()> {
+        let mut package = package::Package::open(workbook_path)?;
+        let part = package
+            .relationships(package::WORKBOOK_PART)?
+            .into_iter()
+            .find(|relationship| relationship.kind == "vbaProject");
+        let Some(part) = part else { return Ok(()) };
+        let bytes = package
+            .bytes(&part.target)?
+            .with_context(|| format!("{} is missing", part.target))?;
+        details::export_vba_project(&ovba::read_project(bytes)?, output_dir)
+    };
+    if let Err(error) = export() {
+        eprintln!(
+            "warning: the references of the VBA project and the code of its forms are not in \
+             this snapshot: {error:#}"
+        );
+    }
+}
+
+/// Exports all that is read from the file itself on every system.
+fn export_files(workbook_path: &Path, output_dir: &Path) -> Result<WorkbookManifest> {
+    // Read the package itself for what umya cannot report; see the `package` module.
+    let mut package = package::Package::open(workbook_path)?;
+    let unreadable = || format!("Failed to read {}", workbook_path.display());
+    let parts = package::read(&mut package).with_context(unreadable)?;
+    let sheet_parts: Vec<String> = parts.sheet_parts.values().cloned().collect();
+    let slim = slim::workbook(&mut package, &sheet_parts).with_context(unreadable)?;
+    let workbook = read_spreadsheet(slim).with_context(unreadable)?;
 
     let sheet_names: Vec<String> = workbook
         .get_sheet_collection()
@@ -357,6 +421,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         &export_defined_names(&sheet_names, &parts),
     )?;
 
+    let details = details::export_workbook(&mut package, output_dir)?;
+
     let mut manifest = WorkbookManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         generated_by: format!("excel-skill-cli {}", env!("CARGO_PKG_VERSION")),
@@ -364,6 +430,7 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| workbook_path.display().to_string()),
+        protection: details.protection.clone(),
         worksheets: Vec::new(),
         vba_components: Vec::new(),
         power_queries: Vec::new(),
@@ -392,6 +459,9 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         write_json(&sheet_dir.join("tables.json"), &tables.payload)?;
         write_json(&sheet_dir.join("data.json"), &free_cells)?;
         write_json(&sheet_dir.join("sheet.json"), &sheet_manifest)?;
+        if let Some(part) = parts.sheet_parts.get(sheet.get_name()) {
+            details::export_sheet(&mut package, &details, sheet.get_name(), part, &sheet_dir)?;
+        }
 
         manifest.worksheets.push(WorksheetEntry {
             name: sheet.get_name().to_string(),
@@ -405,38 +475,21 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         });
     }
 
-    #[cfg(windows)]
-    {
-        let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
-        manifest.vba_components = com_artifacts.vba_components;
-        manifest.power_queries = com_artifacts.power_queries;
-    }
-    #[cfg(not(windows))]
-    {
-        manifest.vba_components = sources.export_vba_components(output_dir)?;
-        manifest.power_queries = sources.export_power_queries(output_dir)?;
-    }
-
-    write_json(&output_dir.join("workbook.json"), &manifest)?;
-    // Must happen before the old snapshot is replaced — that destroys the evidence.
-    warn_on_format_change(previous_dir);
-    snapshot.replace_previous()
+    Ok(manifest)
 }
 
 /// umya panics on many kinds of damage instead of returning an error.
-fn read_spreadsheet(workbook_path: &Path) -> Result<Spreadsheet> {
+fn read_spreadsheet(contents: Cursor<Vec<u8>>) -> Result<Spreadsheet> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let result = std::panic::catch_unwind(|| {
-        let mut workbook = xlsx::read(workbook_path)?;
+        let mut workbook = xlsx::read_reader(contents, true)?;
         workbook.read_sheet_collection();
         anyhow::Ok(workbook)
     });
     std::panic::set_hook(hook);
 
-    result
-        .unwrap_or_else(|_| bail!("the workbook is damaged"))
-        .with_context(|| format!("Failed to read {}", workbook_path.display()))
+    result.unwrap_or_else(|_| bail!("the workbook is damaged"))
 }
 
 /// Warns when the folder already holds a snapshot written in a different format.
@@ -1086,11 +1139,11 @@ fn rect_to_reference(rect: Rect) -> String {
     )
 }
 
-fn coordinate_from_numbers(column: u32, row: u32) -> String {
+pub(crate) fn coordinate_from_numbers(column: u32, row: u32) -> String {
     format!("{}{}", column_number_to_letters(column), row)
 }
 
-fn column_number_to_letters(mut value: u32) -> String {
+pub(crate) fn column_number_to_letters(mut value: u32) -> String {
     let mut letters = Vec::new();
     while value > 0 {
         let remainder = ((value - 1) % 26) as u8;
@@ -1145,7 +1198,7 @@ pub(crate) fn make_safe_filename(name: &str, suffix: &str) -> String {
     format!("{stripped}{suffix}")
 }
 
-fn write_json<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, payload: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

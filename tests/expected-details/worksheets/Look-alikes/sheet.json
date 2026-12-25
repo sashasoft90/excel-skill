@@ -1,0 +1,11 @@
+{
+  "name": "Look-alikes",
+  "path": "worksheets/Look-alikes",
+  "state": "visible",
+  "dimensions": "A1:D8",
+  "max_row": 8,
+  "max_column": 4,
+  "has_structured_ranges": false,
+  "tables": [],
+  "pivot_ranges": []
+}

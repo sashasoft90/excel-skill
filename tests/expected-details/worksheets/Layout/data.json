@@ -1,0 +1,66 @@
+[
+  {
+    "cell": "A1",
+    "value": "Region"
+  },
+  {
+    "cell": "B1",
+    "value": "Units"
+  },
+  {
+    "cell": "C1",
+    "value": "Price"
+  },
+  {
+    "cell": "A2",
+    "value": "North"
+  },
+  {
+    "cell": "B2",
+    "value": 5
+  },
+  {
+    "cell": "C2",
+    "value": 1.5
+  },
+  {
+    "cell": "A3",
+    "value": "South"
+  },
+  {
+    "cell": "B3",
+    "value": 7
+  },
+  {
+    "cell": "C3",
+    "value": 2.5
+  },
+  {
+    "cell": "H3",
+    "value": 1
+  },
+  {
+    "cell": "A4",
+    "value": "West"
+  },
+  {
+    "cell": "B4",
+    "value": 9
+  },
+  {
+    "cell": "C4",
+    "value": 3.5
+  },
+  {
+    "cell": "A7",
+    "value": "Note"
+  },
+  {
+    "cell": "A9",
+    "value": "Total"
+  },
+  {
+    "cell": "B12",
+    "value": 1
+  }
+]

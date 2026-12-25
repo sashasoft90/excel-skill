@@ -1,0 +1,70 @@
+[
+  {
+    "cell": "A1",
+    "value": "a"
+  },
+  {
+    "cell": "B1",
+    "value": "00123"
+  },
+  {
+    "cell": "C1",
+    "value": "=B2*{1;2;3}"
+  },
+  {
+    "cell": "D1",
+    "value": "=_xlfn._xlws.SORT(A1:A3)"
+  },
+  {
+    "cell": "A2",
+    "value": "b"
+  },
+  {
+    "cell": "B2",
+    "value": 123
+  },
+  {
+    "cell": "C2",
+    "value": 0
+  },
+  {
+    "cell": "D2",
+    "value": 0
+  },
+  {
+    "cell": "A3",
+    "value": "c"
+  },
+  {
+    "cell": "B3",
+    "value": "#N/A"
+  },
+  {
+    "cell": "C3",
+    "value": 0
+  },
+  {
+    "cell": "D3",
+    "value": 0
+  },
+  {
+    "cell": "B4",
+    "value": "=NA()"
+  },
+  {
+    "cell": "B5",
+    "value": "=A1"
+  },
+  {
+    "cell": "B6",
+    "value": "=A1"
+  },
+  {
+    "cell": "B7",
+    "value": " 5 "
+  },
+  {
+    "cell": "B8",
+    "value": "2023-03-15T00:00:00"
+  }
+]

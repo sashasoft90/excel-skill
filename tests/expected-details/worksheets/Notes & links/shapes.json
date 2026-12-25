@@ -1,0 +1,22 @@
+[
+  {
+    "name": "TextBox 1",
+    "type": "text box",
+    "cells": "D6:G12",
+    "text": "Second\nline",
+    "link": "https://example.com/help"
+  },
+  {
+    "name": "TextBox 2",
+    "type": "text box",
+    "cells": "D12:G18",
+    "alternative_text": "Shows A1",
+    "text_from": "$A$1"
+  },
+  {
+    "type": "button",
+    "cells": "D2:F4",
+    "text": "Refresh all",
+    "macro": "Refresh"
+  }
+]

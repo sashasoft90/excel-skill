@@ -1,6 +1,6 @@
 [package]
 name = "excel-skill-cli"
-version = "1.1.0"
+version = "1.2.0-rc.1"
 edition = "2024"
 description = "Put Excel workbooks under version control: export them to diff-friendly files and import VBA back."
 readme = "README.md"
@@ -9,6 +9,8 @@ repository = "https://github.com/sashasoft90/excel-skill"
 
 [dependencies]
 anyhow = "1.0.102"
+# The VBA project inside a workbook is a compound file.
+cfb = "0.17"
 clap = { version = "4.6.1", features = ["derive"] }
 encoding_rs = "0.8.35"
 quick-xml = "0.37"
@@ -22,14 +24,12 @@ umya-spreadsheet = "2.3.3"
 # drags in bzip2/xz/zstd and their C toolchain requirements for nothing.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-# VBA and Power Query without Excel. The unit tests use these on Windows too.
+# Power Query without Excel. The unit tests use it on Windows too.
 [target.'cfg(not(windows))'.dependencies]
 base64 = "0.22"
-cfb = "0.17"
 
 [dev-dependencies]
 base64 = "0.22"
-cfb = "0.17"
 
 # Excel automation. Everything else reads the workbook file and works on any system.
 [target.'cfg(windows)'.dependencies]

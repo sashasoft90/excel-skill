@@ -48,7 +48,7 @@ excel-skill-cli import-vba .\MyWorkbook.xlsm --input .\excel_snapshot
 
 | | Windows with Excel | Linux |
 |---|---|---|
-| `export` | everything | everything except UserForms |
+| `export` | everything | everything; of UserForms only the code, as text |
 | `import-vba` | yes | no: stops with an error, changes nothing |
 
 Paths here are written the Windows way; on Linux use `/`.
@@ -83,9 +83,10 @@ Rules for the edited files:
   form and may be lost in `ThisWorkbook` or a sheet module, so do not add one. For
   another code page (Cyrillic, Greek, Japanese) keep the encoding of the file.
 - **Line endings do not matter.** `import-vba` gives Excel CRLF in any case.
-- **Forms are missing in a snapshot from Linux**; the export names them on stderr. Never
-  write a `.frm` by hand or add a form to `workbook.json`: without its `.frx` the import
-  fails after the old form was removed. If the snapshot has `.frm`/`.frx` files from
+- **Forms cannot be edited in a snapshot from Linux.** Their code is in `forms/`, only to
+  read; the export names them on stderr. Never copy it to `macros/`, never write a `.frm`
+  by hand or add a form to `workbook.json`: without its `.frx` the import fails after the
+  old form was removed. If the snapshot has `.frm`/`.frx` files from
   Windows, the export refuses to replace it: export into another folder to look at it.
 
 ## The one-way rule — read this before editing anything
@@ -97,8 +98,9 @@ only:
 |---|---|
 | `macros\*.bas` `*.cls` `*.frm` | **Yes** — via `import-vba` |
 | `power_query\*.pq` | No |
-| `worksheets\*\data.json` `tables.json` `sheet.json` | No |
-| `defined_names\data.json` | No |
+| `forms\*.vba`, `vba_project.json` | No |
+| `worksheets\*\*.json`, `ribbon\*.xml` | No |
+| `defined_names\data.json`, `connections.json` | No |
 | `workbook.json` | No — it is the manifest; it lists which files `import-vba` reads |
 
 So a request like "change this value in the workbook" is **not** done by editing
@@ -120,14 +122,33 @@ Two more consequences:
 excel_snapshot\
   workbook.json               # manifest: worksheets, vba_components, power_queries
   defined_names\data.json     # name, scope, formula, destinations, flags
+  connections.json            # data sources, commands, links to other workbooks; only if there are any
   macros\<Component>.bas|.cls|.frm(+.frx)
+  vba_project.json            # references, compile constants, properties of each UserForm
+  forms\<Form>.vba            # the code of a UserForm, a copy to read; edit macros\<Form>.frm
   power_query\<Query>.pq      # the M source
   worksheets\<SheetName>\
     sheet.json                # state, dimensions, tables, pivot_ranges
     tables.json               # table content
     data.json                 # populated cells outside any table
     <TableName>\<Column>.txt  # one calculated-column formula per file
+    # these only when there is something in them:
+    layout.json               # hidden rows/columns, merged cells, frozen panes, filters, protection
+    conditional_formats.json  # in the order Excel applies them
+    validations.json          # what a cell accepts; "reports_errors": false accepts everything
+    number_formats.json       # format -> ranges
+    cells.json                # see "How values are encoded"
+    pivot_tables.json         # how each is built; its values are in data.json
+    charts.json               # type, series (as cell ranges), titles, axes
+    links.json  comments.json
+    shapes.json               # buttons, controls, shapes, pictures; `macro` is what a click runs
+  ribbon\*.xml                # buttons the workbook adds to the ribbon
 ```
+
+To find out what a macro is called from, search `shapes.json` and `ribbon\` for its name:
+renaming or deleting a macro in `macros\` leaves such a button without one. `protection`
+lists what is *allowed* on a protected sheet; `"password": true` says there is a password,
+which is not shown.
 
 How values are encoded — knowing this avoids misreading a diff:
 
@@ -141,7 +162,19 @@ How values are encoded — knowing this avoids misreading a diff:
 - Other table columns are **positional** lists: a blank inside the data is `null` so
   every later value stays on its row. A trailing run of blanks is dropped, so a
   column may be shorter than the table.
+- A string in `data.json` that reads like a formula, an error or a date is one, **unless**
+  `cells.json` lists the cell as text. It also lists array formulas, numbers stored as text
+  (in `data.json` they have quotes) and the exact text where it has spaces around it.
 - `scope` on a defined name is `"workbook"` or the worksheet name.
+
+## Passwords and tokens
+
+`<saved, not shown>` in `connections.json` means that a password or token is saved in the
+workbook at that place; `<not shown>` is a value the tool does not know to be harmless.
+Never try to find the value and write it anywhere. When the export warns about one, tell
+the user: the workbook itself still holds it, and committing the workbook publishes it. A
+password written into a `.pq` file or a macro is **not** hidden: point it out before a
+commit.
 
 ## Common workflows
 
@@ -169,10 +202,10 @@ then `import-vba`. Only VBA is restored; sheet contents are not.
 
 ## Diffs that are noise, not change
 
-- **`macros\*.frx`** (UserForm binary resources) differ after *every* export even
-  when nothing changed — Excel stamps a timestamp into them and leaves string
-  padding uninitialized. Never present these as a change; when comparing two
-  snapshots, exclude them: `diff -r -x "*.frx"`.
+- **`macros\*.frx`** (UserForm binary resources) of an unchanged form stay the same since
+  1.2.0. The first export after the update changes them once. Forms with a control from
+  another library (TreeView, ListView, …) can still differ after every export; if only the
+  `.frx` changed and not its `.frm`, say that it may be noise.
 - **`vba_components` order in `workbook.json`** churns after an `import-vba`,
   because re-imported components land at the end of Excel's collection. Nothing is
   lost.
@@ -182,6 +215,10 @@ then `import-vba`. Only VBA is restored; sheet contents are not.
 - *"Unable to access the VBA project…"* — Excel's Trust Center setting **Trust
   access to the VBA project object model** is off. It must be enabled by the user;
   it cannot be set from the CLI.
+- *"Excel is busy and refused the call…"* — a dialog is open in Excel, a cell is being
+  edited, or Excel is still starting. The CLI has already tried again for 30 seconds. Ask
+  the user to finish that in Excel, then run the command again. The Trust Center setting
+  has nothing to do with it.
 - *"import-vba works only on Windows…"* — this is not Windows. Nothing was changed; the
   import has to be run on a machine with Excel.
 - *"the project is protected with a password"* / *"is encrypted with a password"* (Linux)

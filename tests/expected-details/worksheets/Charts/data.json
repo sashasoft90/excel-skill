@@ -1,0 +1,50 @@
+[
+  {
+    "cell": "A1",
+    "value": "Month"
+  },
+  {
+    "cell": "B1",
+    "value": "Units"
+  },
+  {
+    "cell": "C1",
+    "value": "Price"
+  },
+  {
+    "cell": "A2",
+    "value": "Jan"
+  },
+  {
+    "cell": "B2",
+    "value": 3
+  },
+  {
+    "cell": "C2",
+    "value": 1.5
+  },
+  {
+    "cell": "A3",
+    "value": "Feb"
+  },
+  {
+    "cell": "B3",
+    "value": 5
+  },
+  {
+    "cell": "C3",
+    "value": 1.7
+  },
+  {
+    "cell": "A4",
+    "value": "Mar"
+  },
+  {
+    "cell": "B4",
+    "value": 4
+  },
+  {
+    "cell": "C4",
+    "value": 1.6
+  }
+]

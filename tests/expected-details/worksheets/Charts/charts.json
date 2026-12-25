@@ -1,0 +1,85 @@
+[
+  {
+    "name": "Units",
+    "cells": "E2:L16",
+    "alternative_text": "Sales",
+    "title": "Units and price",
+    "plots": [
+      {
+        "type": "bar",
+        "direction": "col",
+        "grouping": "stacked",
+        "series": [
+          {
+            "name_from": "Charts!$B$1",
+            "categories": "Charts!$A$2:$A$4",
+            "values": "Charts!$B$2:$B$4",
+            "trendlines": [
+              "linear"
+            ],
+            "data_labels": [
+              "value"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "line",
+        "grouping": "standard",
+        "secondary_axis": true,
+        "series": [
+          {
+            "name": "Price",
+            "categories": "Charts!$A$2:$A$4",
+            "values": "Charts!$C$2:$C$4"
+          }
+        ]
+      }
+    ],
+    "axes": [
+      {
+        "type": "category"
+      },
+      {
+        "type": "value",
+        "title": "Units",
+        "minimum": "0",
+        "maximum": "10"
+      },
+      {
+        "type": "value",
+        "title_from": "Charts!$C$1"
+      },
+      {
+        "type": "category",
+        "hidden": true
+      }
+    ],
+    "legend": "bottom"
+  },
+  {
+    "name": "Chart 2",
+    "cells": "E20:L34",
+    "title": "(name of the series)",
+    "plots": [
+      {
+        "type": "scatter",
+        "style": "lineMarker",
+        "series": [
+          {
+            "categories": "Charts!$B$2:$B$4",
+            "values": "Charts!$C$2:$C$4"
+          }
+        ]
+      }
+    ],
+    "axes": [
+      {
+        "type": "value"
+      },
+      {
+        "type": "value"
+      }
+    ]
+  }
+]

@@ -1,0 +1,13 @@
+[
+  {
+    "cell": "A1",
+    "place": "'Layout'!A1",
+    "text": "Back"
+  },
+  {
+    "cell": "C5",
+    "target": "https://example.com/report?year=2026",
+    "place": "top",
+    "tooltip": "Opens the report"
+  }
+]

@@ -1,0 +1,38 @@
+[
+  {
+    "range": "H1:H9",
+    "type": "list",
+    "values": [
+      "\"open,done\""
+    ],
+    "allow_blank": true,
+    "drop_down": true,
+    "reports_errors": true,
+    "error_title": "Status",
+    "error": "Only open or done"
+  },
+  {
+    "range": "I1:I9",
+    "type": "whole",
+    "operator": "between",
+    "values": [
+      "1",
+      "9"
+    ],
+    "allow_blank": true,
+    "reports_errors": true,
+    "error_style": "warning",
+    "shows_prompt": true,
+    "prompt_title": "Rating",
+    "prompt": "From 1 to 9"
+  },
+  {
+    "range": "J1",
+    "type": "custom",
+    "values": [
+      "ISTEXT(J1)"
+    ],
+    "allow_blank": false,
+    "reports_errors": false
+  }
+]

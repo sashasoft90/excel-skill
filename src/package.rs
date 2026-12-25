@@ -13,13 +13,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use zip::ZipArchive;
+use zip::{ZipArchive, ZipWriter};
 
 /// A defined name with the full attribute set `xl/workbook.xml` declares.
 #[derive(Default)]
@@ -46,6 +46,8 @@ pub struct WorkbookParts {
     pub pivot_ranges: BTreeMap<String, Vec<String>>,
     /// Coordinates of cells holding an empty string, keyed by worksheet name.
     pub empty_string_cells: BTreeMap<String, HashSet<String>>,
+    /// The part each worksheet is stored in, keyed by worksheet name.
+    pub sheet_parts: BTreeMap<String, String>,
 }
 
 impl WorkbookParts {
@@ -57,21 +59,20 @@ impl WorkbookParts {
     }
 }
 
-pub fn read(workbook_path: &Path) -> Result<WorkbookParts> {
-    let file = File::open(workbook_path)
-        .with_context(|| format!("Failed to open {}", workbook_path.display()))?;
-    let mut archive = ZipArchive::new(file)
-        .with_context(|| format!("Not a readable xlsx package: {}", workbook_path.display()))?;
+pub const WORKBOOK_PART: &str = "xl/workbook.xml";
 
-    let relationships: HashMap<String, String> =
-        read_relationships(&mut archive, "xl/_rels/workbook.xml.rels")?
-            .into_iter()
-            .collect();
-    let workbook_xml =
-        read_entry(&mut archive, "xl/workbook.xml")?.context("Package has no xl/workbook.xml")?;
-    let index = parse_workbook(&workbook_xml)?;
+pub fn read(package: &mut Package) -> Result<WorkbookParts> {
+    let workbook_xml = package
+        .text(WORKBOOK_PART)?
+        .context("Package has no xl/workbook.xml")?;
+    let index = parse_workbook(&workbook_xml).map_err(xml::without_content)?;
+    let relationships: HashMap<String, String> = package
+        .relationships(WORKBOOK_PART)?
+        .into_iter()
+        .map(|relationship| (relationship.id, relationship.target))
+        .collect();
 
-    let empty_shared_strings = match read_entry(&mut archive, "xl/sharedStrings.xml")? {
+    let empty_shared_strings = match package.text("xl/sharedStrings.xml")? {
         Some(xml) => parse_empty_shared_strings(&xml)?,
         None => HashSet::new(),
     };
@@ -82,24 +83,25 @@ pub fn read(workbook_path: &Path) -> Result<WorkbookParts> {
     };
 
     for (sheet_name, relationship_id) in index.sheets {
-        let Some(target) = relationships.get(&relationship_id) else {
+        let Some(sheet_path) = relationships.get(&relationship_id) else {
             continue;
         };
-        let sheet_path = resolve_target("xl", target);
 
         if !empty_shared_strings.is_empty()
-            && let Some(sheet_xml) = read_entry(&mut archive, &sheet_path)?
+            && let Some(sheet_xml) = package.text(sheet_path)?
         {
-            let cells = parse_empty_string_cells(&sheet_xml, &empty_shared_strings)?;
+            let cells = parse_empty_string_cells(&sheet_xml, &empty_shared_strings)
+                .map_err(xml::without_content)?;
             if !cells.is_empty() {
                 parts.empty_string_cells.insert(sheet_name.clone(), cells);
             }
         }
 
-        let ranges = read_pivot_ranges(&mut archive, &sheet_path)?;
+        let ranges = read_pivot_ranges(package, sheet_path)?;
         if !ranges.is_empty() {
-            parts.pivot_ranges.insert(sheet_name, ranges);
+            parts.pivot_ranges.insert(sheet_name.clone(), ranges);
         }
+        parts.sheet_parts.insert(sheet_name, sheet_path.clone());
     }
 
     Ok(parts)
@@ -107,7 +109,6 @@ pub fn read(workbook_path: &Path) -> Result<WorkbookParts> {
 
 /// Reads to the end and deducts the size from `remaining`, or refuses when that is not
 /// enough: a few kilobytes of zip can unpack to gigabytes.
-#[cfg(any(not(windows), test))]
 pub(crate) fn read_limited(source: impl Read, remaining: &mut u64) -> Result<Vec<u8>> {
     let mut contents = Vec::new();
     source.take(*remaining + 1).read_to_end(&mut contents)?;
@@ -117,31 +118,110 @@ pub(crate) fn read_limited(source: impl Read, remaining: &mut u64) -> Result<Vec
     Ok(contents)
 }
 
-/// Reads a zip entry, returning `None` when the package does not contain it.
-fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Result<Option<String>> {
-    let mut entry = match archive.by_name(name) {
-        Ok(entry) => entry,
-        Err(_) => return Ok(None),
-    };
+/// For one part. Sheets with millions of cells stay below it.
+use crate::xml;
 
-    let mut contents = String::new();
-    entry
-        .read_to_string(&mut contents)
-        .with_context(|| format!("Failed to read {name} from the package"))?;
-    Ok(Some(contents))
+const PART_LIMIT: u64 = 4 << 30;
+
+/// The files inside a workbook, and how they refer to each other.
+pub struct Package {
+    archive: ZipArchive<File>,
+    /// By lower-case name: part names ignore case, a zip archive does not.
+    entries: HashMap<String, usize>,
 }
 
-/// Relationship id and target pairs for one `.rels` part, in document order.
-///
-/// Order matters: openpyxl lists a sheet's pivot tables in the order its
-/// relationships appear, so keeping it is what makes the two snapshots agree.
-fn read_relationships(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<(String, String)>> {
-    let Some(xml) = read_entry(archive, name)? else {
-        return Ok(Vec::new());
-    };
+/// One line of a `.rels` part.
+pub struct Relationship {
+    pub id: String,
+    /// The last word of its type, such as `hyperlink` or `drawing`.
+    pub kind: String,
+    /// The name of a part, or an address outside the workbook.
+    pub target: String,
+    pub is_external: bool,
+}
 
+impl Package {
+    pub fn open(workbook_path: &Path) -> Result<Self> {
+        let file = File::open(workbook_path)
+            .with_context(|| format!("Failed to open {}", workbook_path.display()))?;
+        let archive = ZipArchive::new(file)
+            .with_context(|| format!("Not a readable xlsx package: {}", workbook_path.display()))?;
+        let mut entries = HashMap::new();
+        for index in 0..archive.len() {
+            if let Some(name) = archive.name_for_index(index) {
+                entries.insert(name.to_lowercase(), index);
+            }
+        }
+        Ok(Self { archive, entries })
+    }
+
+    /// Reads a part, or returns `None` when the package does not contain it.
+    pub fn bytes(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        let Some(index) = self.entries.get(&name.to_lowercase()) else {
+            return Ok(None);
+        };
+        let entry = self
+            .archive
+            .by_index(*index)
+            .with_context(|| format!("Failed to read {name} from the package"))?;
+        read_limited(entry, &mut { PART_LIMIT })
+            .map(Some)
+            .with_context(|| format!("Failed to read {name} from the package"))
+    }
+
+    /// The names of all parts, in the order of the archive.
+    pub fn names(&self) -> Vec<String> {
+        self.archive.file_names().map(str::to_string).collect()
+    }
+
+    /// Copies a part into another archive as it is, still compressed.
+    pub fn copy_to(&mut self, name: &str, target: &mut ZipWriter<Cursor<Vec<u8>>>) -> Result<()> {
+        if let Some(index) = self.entries.get(&name.to_lowercase()) {
+            let entry = self.archive.by_index_raw(*index)?;
+            target.raw_copy_file(entry)?;
+        }
+        Ok(())
+    }
+
+    /// The checksum the zip archive keeps of a part.
+    pub fn checksum(&mut self, name: &str) -> Option<u32> {
+        let index = *self.entries.get(&name.to_lowercase())?;
+        self.archive.by_index(index).ok().map(|entry| entry.crc32())
+    }
+
+    pub fn text(&mut self, name: &str) -> Result<Option<String>> {
+        let bytes = self.bytes(name)?;
+        // Decodes UTF-16 too when a byte order mark says so.
+        Ok(bytes.map(|bytes| encoding_rs::UTF_8.decode(&bytes).0.into_owned()))
+    }
+
+    /// What the relationships of a part point to, in document order.
+    ///
+    /// Order matters: openpyxl lists a sheet's pivot tables in the order its
+    /// relationships appear, so keeping it is what makes the two snapshots agree.
+    pub fn relationships(&mut self, part: &str) -> Result<Vec<Relationship>> {
+        let directory = part.rsplit_once('/').map_or("", |(directory, _)| directory);
+        let name = relationships_part(part);
+        let Some(xml) = self.text(&name)? else {
+            return Ok(Vec::new());
+        };
+        parse_relationships(&xml, directory)
+            .map_err(xml::without_content)
+            .with_context(|| format!("{name} is damaged"))
+    }
+}
+
+/// Where the relationships of a part are; of the package itself for an empty name.
+pub fn relationships_part(part: &str) -> String {
+    match part.rsplit_once('/') {
+        Some((directory, file_name)) => format!("{directory}/_rels/{file_name}.rels"),
+        None => format!("_rels/{part}.rels"),
+    }
+}
+
+fn parse_relationships(xml: &str, directory: &str) -> Result<Vec<Relationship>> {
     let mut relationships = Vec::new();
-    let mut reader = Reader::from_str(&xml);
+    let mut reader = Reader::from_str(xml);
 
     loop {
         match reader.read_event()? {
@@ -150,8 +230,19 @@ fn read_relationships(archive: &mut ZipArchive<File>, name: &str) -> Result<Vec<
             {
                 let id = attribute(&element, b"Id")?;
                 let target = attribute(&element, b"Target")?;
+                let kind = attribute(&element, b"Type")?.unwrap_or_default();
+                let mode = attribute(&element, b"TargetMode")?;
                 if let (Some(id), Some(target)) = (id, target) {
-                    relationships.push((id, target));
+                    let is_external = mode.is_some_and(|mode| mode == "External");
+                    relationships.push(Relationship {
+                        id,
+                        kind: kind.rsplit('/').next().unwrap_or_default().to_string(),
+                        target: match is_external {
+                            true => target,
+                            false => resolve_target(directory, &target),
+                        },
+                        is_external,
+                    });
                 }
             }
             Event::Eof => break,
@@ -318,23 +409,12 @@ fn parse_empty_string_cells(
 }
 
 /// The `location` ref of every pivot table anchored on one worksheet.
-fn read_pivot_ranges(archive: &mut ZipArchive<File>, sheet_path: &str) -> Result<Vec<String>> {
-    let Some((directory, file_name)) = sheet_path.rsplit_once('/') else {
-        return Ok(Vec::new());
-    };
-    let rels_path = format!("{directory}/_rels/{file_name}.rels");
-
-    // Kept in relationship order, which is the order openpyxl reports pivots in.
-    let pivot_paths: Vec<String> = read_relationships(archive, &rels_path)?
-        .into_iter()
-        .map(|(_, target)| target)
-        .filter(|target| target.contains("pivotTable"))
-        .map(|target| resolve_target(directory, &target))
-        .collect();
-
+fn read_pivot_ranges(package: &mut Package, sheet_path: &str) -> Result<Vec<String>> {
     let mut ranges = Vec::new();
-    for pivot_path in pivot_paths {
-        if let Some(xml) = read_entry(archive, &pivot_path)?
+    // Kept in relationship order, which is the order openpyxl reports pivots in.
+    for relationship in package.relationships(sheet_path)? {
+        if relationship.kind == "pivotTable"
+            && let Some(xml) = package.text(&relationship.target)?
             && let Some(reference) = parse_pivot_location(&xml)?
         {
             ranges.push(reference);
@@ -362,21 +442,23 @@ fn parse_pivot_location(xml: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Resolves a relationship target against the part's own directory.
+/// Resolves a relationship target against the directory of the part that names it.
 fn resolve_target(base_directory: &str, target: &str) -> String {
-    let target = target.trim_start_matches('/');
-
-    if let Some(rest) = target.strip_prefix("../") {
-        // Targets are relative to the .rels file's parent, one level up from `_rels`.
-        let parent = base_directory.rsplit_once('/').map_or("", |(head, _)| head);
-        return if parent.is_empty() {
-            rest.to_string()
-        } else {
-            format!("{parent}/{rest}")
-        };
+    let mut segments: Vec<&str> = match target.starts_with('/') {
+        true => Vec::new(),
+        false => base_directory.split('/').collect(),
+    };
+    for segment in target.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
     }
-
-    format!("{base_directory}/{target}")
+    segments.retain(|segment| !segment.is_empty());
+    segments.join("/")
 }
 
 pub(crate) fn attribute(
@@ -472,8 +554,8 @@ mod tests {
             "xl/pivotTables/pivotTable1.xml"
         );
         assert_eq!(
-            resolve_target("xl", "/xl/workbook.xml"),
-            "xl/xl/workbook.xml"
+            resolve_target("xl", "/xl/worksheets/sheet1.xml"),
+            "xl/worksheets/sheet1.xml"
         );
     }
 }
