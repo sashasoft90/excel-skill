@@ -41,10 +41,14 @@
   "unlocked_columns": [
     "H:H"
   ],
+  "unlocked_rows": [
+    "12:12"
+  ],
   "unlocked_cells": [
     "A2:C2"
   ],
-  "locked_cells_in_unlocked_columns": [
-    "H3"
+  "locked_cells_in_unlocked_rows_and_columns": [
+    "H3",
+    "B12"
   ]
 }

@@ -1,15 +1,17 @@
 //! `layout.json`: what is hidden, merged, frozen, filtered and protected on a sheet.
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 
 use super::fields::Fields;
 use super::sheet::Sheet;
 use super::styles::Styles;
-use crate::column_number_to_letters;
 use crate::package::Package;
-use crate::ranges::{column_ranges, compact, row_ranges, start_of};
+use crate::ranges::{Position, column_ranges, compact, parse_cell, row_ranges, start_of};
 use crate::xml::{self, Node};
+use crate::{column_number_to_letters, coordinate_from_numbers};
 
 const LAST_COLUMN: u32 = 16_384;
 
@@ -17,17 +19,10 @@ pub fn read(package: &mut Package, sheet: &Sheet, styles: &Styles) -> Result<Opt
     let mut fields = Fields::default();
     let root = &sheet.root;
 
-    let panes: Vec<&str> = root
-        .descendants("pane")
-        .iter()
-        .filter(|pane| {
-            pane.attr("state")
-                .is_some_and(|state| state.starts_with("frozen"))
-        })
-        .filter_map(|pane| pane.attr("topLeftCell"))
-        .take(1)
-        .collect();
-    fields.text("frozen_above_and_left_of", panes.first().copied());
+    let frozen = root
+        .child("sheetViews")
+        .and_then(|views| views.all("sheetView").find_map(frozen_at));
+    fields.text("frozen_above_and_left_of", frozen.as_deref());
 
     let hidden_columns: Vec<(u32, u32)> = columns(root)
         .filter(|(_, column)| column.is_set("hidden"))
@@ -56,7 +51,7 @@ pub fn read(package: &mut Package, sheet: &Sheet, styles: &Styles) -> Result<Opt
     merged.sort_by_key(|range| start_of(range));
     fields.list("merged_cells", merged);
 
-    let filters = read_filters(package, sheet)?;
+    let filters = read_filters(package, sheet, styles)?;
     if !filters.is_empty() {
         fields.set("filters", filters);
     }
@@ -88,10 +83,20 @@ pub fn read(package: &mut Package, sheet: &Sheet, styles: &Styles) -> Result<Opt
         .map(|(range, _)| range)
         .collect();
     fields.list("unlocked_columns", column_ranges(&unlocked));
-    let is_covered = |column: u32| {
-        unlocked
-            .iter()
-            .any(|(first, last)| (*first..=*last).contains(&column))
+    let unlocked_rows: Vec<u32> = sheet
+        .rows
+        .iter()
+        .filter(|row| row.style.is_some_and(|style| styles.is_unlocked(style)))
+        .map(|row| row.number)
+        .collect();
+    let ranges: Vec<(u32, u32)> = unlocked_rows.iter().map(|row| (*row, *row)).collect();
+    fields.list("unlocked_rows", row_ranges(&ranges));
+    let unlocked_rows: HashSet<u32> = unlocked_rows.into_iter().collect();
+    let is_covered = |(row, column): Position| {
+        unlocked_rows.contains(&row)
+            || unlocked
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(&column))
     };
     let (open, locked): (Vec<_>, Vec<_>) = sheet
         .cells
@@ -102,14 +107,37 @@ pub fn read(package: &mut Package, sheet: &Sheet, styles: &Styles) -> Result<Opt
             cells
                 .iter()
                 .map(|cell| cell.position)
-                .filter(|(_, column)| is_covered(*column) == covered)
+                .filter(|position| is_covered(*position) == covered)
                 .collect(),
         )
     };
     fields.list("unlocked_cells", positions(open, false));
-    fields.list("locked_cells_in_unlocked_columns", positions(locked, true));
+    fields.list(
+        "locked_cells_in_unlocked_rows_and_columns",
+        positions(locked, true),
+    );
 
     Ok(fields.into_option())
+}
+
+/// The first cell that still scrolls. `topLeftCell` of the pane is no help: it says how far the
+/// sheet was scrolled when it was saved. That of the view is where the fixed part begins.
+fn frozen_at(view: &Node) -> Option<String> {
+    let pane = view.child("pane")?;
+    if !pane.attr("state")?.starts_with("frozen") {
+        return None;
+    }
+    let (row, column) = view
+        .attr("topLeftCell")
+        .and_then(parse_cell)
+        .unwrap_or((1, 1));
+    let split = |name| {
+        let cells: f64 = pane.attr(name)?.trim().parse().ok()?;
+        (0.0..=1_048_576.0).contains(&cells).then_some(cells as u32)
+    };
+    let row = row + split("ySplit").unwrap_or(0);
+    let column = column + split("xSplit").unwrap_or(0);
+    (column <= LAST_COLUMN).then(|| coordinate_from_numbers(column, row))
 }
 
 /// The first and last column of each `col`, in order, without impossible ones.
@@ -211,11 +239,11 @@ pub fn workbook_protection(workbook: &Node) -> Option<Value> {
 }
 
 /// The filter of the sheet and those of its tables, where one is in use.
-fn read_filters(package: &mut Package, sheet: &Sheet) -> Result<Vec<Value>> {
+fn read_filters(package: &mut Package, sheet: &Sheet, styles: &Styles) -> Result<Vec<Value>> {
     let mut filters: Vec<Value> = sheet
         .root
         .child("autoFilter")
-        .and_then(|filter| describe_filter(filter, None))
+        .and_then(|filter| describe_filter(filter, None, styles))
         .into_iter()
         .collect();
     let mut of_tables = Vec::new();
@@ -227,7 +255,7 @@ fn read_filters(package: &mut Package, sheet: &Sheet) -> Result<Vec<Value>> {
         let name = table.attr("displayName").unwrap_or_default().to_string();
         if let Some(filter) = table.child("autoFilter")
             && filter.child("filterColumn").is_some()
-            && let Some(described) = describe_filter(filter, Some(&name))
+            && let Some(described) = describe_filter(filter, Some(&name), styles)
         {
             of_tables.push((name.to_lowercase(), described));
         }
@@ -237,7 +265,7 @@ fn read_filters(package: &mut Package, sheet: &Sheet) -> Result<Vec<Value>> {
     Ok(filters)
 }
 
-fn describe_filter(filter: &Node, table: Option<&str>) -> Option<Value> {
+fn describe_filter(filter: &Node, table: Option<&str>, styles: &Styles) -> Option<Value> {
     let range = filter.attr("ref")?;
     let (_, first_column) = start_of(range);
     let mut fields = Fields::default();
@@ -245,7 +273,7 @@ fn describe_filter(filter: &Node, table: Option<&str>) -> Option<Value> {
     fields.set("range", range);
     let mut criteria = Map::new();
     for column in filter.all("filterColumn") {
-        let conditions = filter_conditions(column);
+        let conditions = filter_conditions(column, styles);
         let number = column.number("colId").unwrap_or(0) as u32;
         if !conditions.is_empty() && first_column <= LAST_COLUMN && number <= LAST_COLUMN {
             let letters = column_number_to_letters(first_column + number);
@@ -259,7 +287,7 @@ fn describe_filter(filter: &Node, table: Option<&str>) -> Option<Value> {
 }
 
 /// What a column has to match, one text for each condition.
-pub fn filter_conditions(column: &Node) -> Vec<String> {
+pub fn filter_conditions(column: &Node, styles: &Styles) -> Vec<String> {
     let mut conditions = Vec::new();
     for kind in &column.children {
         match kind.name.as_str() {
@@ -306,8 +334,30 @@ pub fn filter_conditions(column: &Node) -> Vec<String> {
             "dynamicFilter" => {
                 conditions.push(kind.attr("type").unwrap_or("dynamic").to_string());
             }
-            "colorFilter" => conditions.push("a color".to_string()),
-            "iconFilter" => conditions.push("an icon".to_string()),
+            "colorFilter" => {
+                let place = match kind.flag("cellColor") {
+                    Some(false) => "font",
+                    _ => "cell",
+                };
+                let format = kind
+                    .number("dxfId")
+                    .and_then(|index| styles.difference(index));
+                // Excel writes the wanted color as the fill, for the font as well.
+                let color = format.as_ref().and_then(|format| {
+                    let color = ["fill", "font_color", "pattern_color"];
+                    color.iter().find_map(|key| format.get(key)?.as_str())
+                });
+                conditions.push(format!("{place} color {}", color.unwrap_or("none")));
+            }
+            "iconFilter" => conditions.push(match kind.attr("iconId") {
+                Some(icon) => {
+                    format!(
+                        "icon {icon} of {}",
+                        kind.attr("iconSet").unwrap_or("3Arrows")
+                    )
+                }
+                None => "no icon".to_string(),
+            }),
             _ => {}
         }
     }

@@ -1,7 +1,7 @@
 //! One worksheet part: the settings as a tree, the cells as a stream, because there can be
 //! millions of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result};
 use quick_xml::Reader;
@@ -15,7 +15,9 @@ use crate::xml::{self, Node};
 pub struct Sheet {
     /// Everything but the cells.
     pub root: Node,
-    pub relationships: Vec<Relationship>,
+    relationships: Vec<Relationship>,
+    /// Where each id is in the list; there can be thousands of links.
+    relationship_ids: HashMap<String, usize>,
     pub rows: Vec<Row>,
     pub cells: Vec<Cell>,
     /// Formulas that are more than the formula of one cell.
@@ -59,9 +61,15 @@ impl Sheet {
         };
         let damaged = || format!("{part} is damaged");
         let root = xml::parse(&text, &["sheetData"]).with_context(damaged)?;
+        let relationships = package.relationships(part)?;
         let mut sheet = Self {
             root,
-            relationships: package.relationships(part)?,
+            relationship_ids: relationships
+                .iter()
+                .enumerate()
+                .map(|(index, relationship)| (relationship.id.clone(), index))
+                .collect(),
+            relationships,
             rows: Vec::new(),
             cells: Vec::new(),
             formulas: Vec::new(),
@@ -69,12 +77,13 @@ impl Sheet {
         };
         sheet
             .read_cells(&text, shared_strings)
+            .map_err(xml::without_content)
             .with_context(damaged)?;
         Ok(Some(sheet))
     }
 
     pub fn relationship(&self, id: Option<&str>) -> Option<&Relationship> {
-        find_relationship(&self.relationships, id)
+        self.relationships.get(*self.relationship_ids.get(id?)?)
     }
 
     /// The parts of one kind that belong to this sheet.
@@ -176,10 +185,18 @@ impl Sheet {
             Some("array") if is_dynamic => FormulaKind::DynamicArray,
             Some("array") => FormulaKind::Array,
             Some("dataTable") => FormulaKind::DataTable {
-                inputs: [attribute(element, b"r1")?, attribute(element, b"r2")?]
+                inputs: {
+                    // With two the first is always that of the row.
+                    let is_row = is_set(element, b"dt2D")? || is_set(element, b"dtr")?;
+                    let first = if is_row { "row" } else { "column" };
+                    [
+                        (first, attribute(element, b"r1")?),
+                        ("column", attribute(element, b"r2")?),
+                    ]
                     .into_iter()
-                    .flatten()
-                    .collect(),
+                    .filter_map(|(kind, cell)| Some(format!("{kind}: {}", cell?)))
+                    .collect()
+                },
             },
             _ => return Ok(()),
         };
@@ -232,6 +249,7 @@ mod tests {
         let mut sheet = Sheet {
             root: Node::default(),
             relationships: Vec::new(),
+            relationship_ids: Default::default(),
             rows: Vec::new(),
             cells: Vec::new(),
             formulas: Vec::new(),

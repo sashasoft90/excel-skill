@@ -3,7 +3,7 @@
 //! Names are local names, because the prefix is the writer's choice. The input may be
 //! damaged or hostile: it ends in an error, never in a panic.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -126,6 +126,19 @@ pub fn parse_lenient(xml: &str) -> Result<Node> {
 }
 
 fn parse_with(xml: &str, skip: &[&str], lenient: bool) -> Result<Node> {
+    parse_tree(xml, skip, lenient).map_err(without_content)
+}
+
+/// The XML parser quotes what it stumbles over, and that may be part of a password. Only
+/// messages from here are passed on.
+pub fn without_content(error: anyhow::Error) -> anyhow::Error {
+    match error.is::<&'static str>() {
+        true => error,
+        false => anyhow!("it is not well-formed XML"),
+    }
+}
+
+fn parse_tree(xml: &str, skip: &[&str], lenient: bool) -> Result<Node> {
     let mut reader = Reader::from_str(xml);
     let config = reader.config_mut();
     config.expand_empty_elements = true;
@@ -300,6 +313,19 @@ mod tests {
                 .to_string()
                 .contains("deeply")
         );
+    }
+
+    #[test]
+    fn an_error_does_not_quote_the_file() {
+        for bad in [
+            "<a b='x&Zq7Hafen;'/>",
+            "<a>&Zq7Hafen;</a>",
+            "<a></Zq7Hafen>",
+            "<a Zq7Hafen>",
+        ] {
+            let error = format!("{:?}", parse(bad, &[]).unwrap_err());
+            assert!(!error.contains("Zq7"), "{error}");
+        }
     }
 
     #[test]

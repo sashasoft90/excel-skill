@@ -155,9 +155,13 @@ A connection can hold a password, and a snapshot is made to be pushed. So:
   visible in Git.
 - The name of the computer in an ODBC connection is left out: it changes with every person
   who saves.
-- VBA and Power Query are code and are exported as they are written. The export warns when
-  a password or token seems to be written into a query; for VBA it does not.
-- It recognizes a secret by its name (`password`, `token`, `key` ...) or its look. One
+- What people wrote themselves is exported as it is: VBA, Power Query, the ribbon, cells,
+  comments, the text on shapes and the arguments of a macro behind a button. The export
+  warns when a password or token seems to be written into a query or the ribbon; for the
+  rest it does not.
+- It recognizes a secret by its name (`password`, `token`, `key` ..., also in German and a
+  few other languages) or its look. Where the end of one is unclear, the rest of the line is
+  hidden too. One
   passed to a stored procedure by position, `EXEC Report 'summer'`, has neither.
 
 ### What is not exported

@@ -398,7 +398,7 @@ fn controls_show_their_macro_once() {
         ],
     );
     let stderr = case.export_ok();
-    assert!(stderr.contains("link on the sheet 'Table'"), "{stderr}");
+    assert!(stderr.contains("on the sheet 'Table'"), "{stderr}");
     assert_eq!(
         case.json("worksheets/Table/shapes.json"),
         serde_json::json!([
@@ -477,6 +477,54 @@ fn assert_nowhere(folder: &Path, secret: &str) {
             path.display()
         );
     }
+}
+
+#[test]
+fn an_error_in_a_damaged_part_does_not_quote_it() {
+    let connections = r#"<connections><connection id="1" name="a"><dbPr connection="Password=ab&Zq7Hafen;Server=x"/></connection></connections>"#;
+    let case = Case::with_parts(
+        "damaged-connections",
+        &[("xl/connections.xml", Some(connections.into()))],
+    );
+    let stderr = case.export_refused();
+    assert!(stderr.contains("xl/connections.xml is damaged"), "{stderr}");
+    assert!(!stderr.contains("Zq7"), "{stderr}");
+}
+
+#[test]
+fn a_pivot_table_names_the_workbook_it_reads() {
+    let relationships =
+        r#"<Relationship Id="p" Type="x/pivotTable" Target="../pivotTables/pivotTable9.xml"/>"#;
+    let [sheet, rels] = sheet_with("", "", relationships);
+    let new = |name, text: &str| (name, Some(text.as_bytes().to_vec()));
+    let case = Case::with_parts(
+        "pivot-source",
+        &[
+            sheet,
+            rels,
+            new(
+                "xl/pivotTables/pivotTable9.xml",
+                r#"<pivotTableDefinition name="P"><location ref="F1:G2"/></pivotTableDefinition>"#,
+            ),
+            new(
+                "xl/pivotTables/_rels/pivotTable9.xml.rels",
+                r#"<Relationships><Relationship Id="r" Type="x/pivotCacheDefinition" Target="/xl/pivotCache/pivotCacheDefinition9.xml"/></Relationships>"#,
+            ),
+            new(
+                "xl/pivotCache/pivotCacheDefinition9.xml",
+                r#"<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="Data" r:id="w"/></cacheSource></pivotCacheDefinition>"#,
+            ),
+            new(
+                "xl/pivotCache/_rels/pivotCacheDefinition9.xml.rels",
+                r#"<Relationships><Relationship Id="w" Type="x/externalLinkPath" Target="Prices.xlsx" TargetMode="External"/></Relationships>"#,
+            ),
+        ],
+    );
+    case.export_ok();
+    assert_eq!(
+        case.json("worksheets/Table/pivot_tables.json")[0]["source"],
+        serde_json::json!({"type": "worksheet", "sheet": "Data", "range": "A1:B9", "workbook": "Prices.xlsx"})
+    );
 }
 
 #[test]

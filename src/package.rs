@@ -65,7 +65,7 @@ pub fn read(package: &mut Package) -> Result<WorkbookParts> {
     let workbook_xml = package
         .text(WORKBOOK_PART)?
         .context("Package has no xl/workbook.xml")?;
-    let index = parse_workbook(&workbook_xml)?;
+    let index = parse_workbook(&workbook_xml).map_err(xml::without_content)?;
     let relationships: HashMap<String, String> = package
         .relationships(WORKBOOK_PART)?
         .into_iter()
@@ -90,7 +90,8 @@ pub fn read(package: &mut Package) -> Result<WorkbookParts> {
         if !empty_shared_strings.is_empty()
             && let Some(sheet_xml) = package.text(sheet_path)?
         {
-            let cells = parse_empty_string_cells(&sheet_xml, &empty_shared_strings)?;
+            let cells = parse_empty_string_cells(&sheet_xml, &empty_shared_strings)
+                .map_err(xml::without_content)?;
             if !cells.is_empty() {
                 parts.empty_string_cells.insert(sheet_name.clone(), cells);
             }
@@ -118,6 +119,8 @@ pub(crate) fn read_limited(source: impl Read, remaining: &mut u64) -> Result<Vec
 }
 
 /// For one part. Sheets with millions of cells stay below it.
+use crate::xml;
+
 const PART_LIMIT: u64 = 4 << 30;
 
 /// The files inside a workbook, and how they refer to each other.
@@ -202,7 +205,9 @@ impl Package {
         let Some(xml) = self.text(&name)? else {
             return Ok(Vec::new());
         };
-        parse_relationships(&xml, directory).with_context(|| format!("{name} is damaged"))
+        parse_relationships(&xml, directory)
+            .map_err(xml::without_content)
+            .with_context(|| format!("{name} is damaged"))
     }
 }
 

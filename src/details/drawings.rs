@@ -128,7 +128,7 @@ pub fn read(package: &mut Package, sheet: &Sheet) -> Result<Drawings> {
         drawings.charts.append(&mut reader.charts);
         drawings.has_secret |= reader.has_secret;
     }
-    read_controls(package, sheet, &mut shapes)?;
+    drawings.has_secret |= read_controls(package, sheet, &mut shapes)?;
     read_vml(package, sheet, &mut shapes)?;
 
     drawings.shapes = shapes
@@ -290,7 +290,8 @@ fn cell_name(column: u32, row: u32) -> Option<String> {
 }
 
 /// Form controls and ActiveX controls, from the sheet itself.
-fn read_controls(package: &mut Package, sheet: &Sheet, shapes: &mut Vec<Shape>) -> Result<()> {
+fn read_controls(package: &mut Package, sheet: &Sheet, shapes: &mut Vec<Shape>) -> Result<bool> {
+    let mut has_secret = false;
     for control in sheet.root.descendants("control") {
         let Some(id) = control.number("shapeId") else {
             continue;
@@ -319,7 +320,9 @@ fn read_controls(package: &mut Package, sheet: &Sheet, shapes: &mut Vec<Shape>) 
             shape.add("linked_cell", properties.attr("linkedCell"));
             shape.add("items_from", properties.attr("listFillRange"));
             if let Some(text) = properties.filled("altText") {
-                shape.alternative_text = secrets::clean_address(text).text;
+                let cleaned = secrets::clean_address(text);
+                has_secret |= cleaned.found;
+                shape.alternative_text = cleaned.text;
             }
             if let Some(cells) = properties.child("anchor").and_then(anchored_cells) {
                 shape.cells = Some(cells);
@@ -351,7 +354,7 @@ fn read_controls(package: &mut Package, sheet: &Sheet, shapes: &mut Vec<Shape>) 
             }
         }
     }
-    Ok(())
+    Ok(has_secret)
 }
 
 fn control_kind(object_type: &str) -> String {

@@ -32,7 +32,10 @@ layout.set_column("H:H", None, unlocked)
 layout.write("H3", 1, book.add_format({"bold": True}))
 layout.merge_range("A9:C9", "Total")
 layout.merge_range("A7:B8", "Note")
-layout.freeze_panes(1, 1)
+layout.set_row(11, None, unlocked)
+layout.write("B12", 1, book.add_format({"bold": True}))
+# Saved while scrolled down, which is not part of the freeze.
+layout.freeze_panes(1, 1, 5, 2)
 layout.protect("summer", {"sort": True, "format_cells": True, "objects": True})
 layout.unprotect_range("D1:D9", "Input", "winter")
 

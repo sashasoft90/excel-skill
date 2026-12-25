@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::fields::Fields;
 use super::layout::{comparison, filter_conditions};
-use super::sheet::Sheet;
+use super::sheet::{Sheet, find_relationship};
 use super::styles::Styles;
 use crate::package::Package;
 use crate::secrets;
@@ -34,15 +34,31 @@ pub fn read(
             .relationships(&part)?
             .into_iter()
             .find(|relationship| relationship.kind == "pivotCacheDefinition");
+        let mut source_file = None;
         let cache = match cache_part {
             Some(cache) => match package.text(&cache.target)? {
-                Some(text) => xml::parse(&text, &[])
-                    .with_context(|| format!("{} is damaged", cache.target))?,
+                Some(text) => {
+                    let root = xml::parse(&text, &[])
+                        .with_context(|| format!("{} is damaged", cache.target))?;
+                    let id = root
+                        .path(&["cacheSource", "worksheetSource"])
+                        .and_then(|source| source.relation("id"));
+                    if id.is_some() {
+                        let relationships = package.relationships(&cache.target)?;
+                        source_file = find_relationship(&relationships, id)
+                            .map(|file| secrets::clean_address(&file.target).text);
+                    }
+                    root
+                }
                 None => Node::default(),
             },
             None => Node::default(),
         };
-        tables.push(describe(&table, &cache, styles, connections));
+        let mut described = describe(&table, &cache, styles, connections);
+        if let (Some(file), Some(source)) = (source_file, described.get_mut("source")) {
+            source["workbook"] = file.into();
+        }
+        tables.push(described);
     }
     Ok(tables)
 }
@@ -150,6 +166,31 @@ fn describe(
         described.set("filters", filters);
     }
 
+    // Which item the values are compared with, where that is what is shown.
+    let base_item = |value: &Node, field: i64| -> Option<String> {
+        let compares = ["difference", "percent", "percentDiff"];
+        if !compares.contains(&value.attr("showDataAs")?) {
+            return None;
+        }
+        Some(match value.number("baseItem")? {
+            1_048_828 => "(previous)".to_string(),
+            1_048_829 => "(next)".to_string(),
+            item => {
+                let field = usize::try_from(field).ok()?;
+                match pivot_fields.get(field)?.child("items")?.children.get(item) {
+                    Some(item) => item_name(field, item),
+                    None => format!("item {item}"),
+                }
+            }
+        })
+    };
+    let value_names: Vec<String> = table
+        .child("dataFields")
+        .iter()
+        .flat_map(|values| values.all("dataField"))
+        .map(|value| decode_escapes(value.attr("name").unwrap_or_default()))
+        .collect();
+
     let values: Vec<Value> = table
         .child("dataFields")
         .iter()
@@ -161,10 +202,9 @@ fn describe(
             described.set("function", value.attr("subtotal").unwrap_or("sum"));
             if let Some(shown) = value.filled("showDataAs").filter(|kind| *kind != "normal") {
                 described.set("show_as", shown);
-                described.set(
-                    "base_field",
-                    field_name(signed(value, "baseField").unwrap_or(0)),
-                );
+                let base = signed(value, "baseField").unwrap_or(0);
+                described.set("base_field", field_name(base));
+                described.text("base_item", base_item(value, base).as_deref());
             } else if let Some(shown) = value
                 .descendants("dataField")
                 .first()
@@ -182,13 +222,20 @@ fn describe(
         described.set("values", values);
     }
 
-    describe_fields(&mut described, &pivot_fields, &field_name, &item_name);
+    describe_fields(
+        &mut described,
+        &pivot_fields,
+        &value_names,
+        &field_name,
+        &item_name,
+    );
+    describe_selected_members(&mut described, table, cache);
 
     let conditions: Vec<Value> = table
         .child("filters")
         .iter()
         .flat_map(|filters| filters.all("filter"))
-        .map(|filter| describe_condition(filter, &field_name))
+        .map(|filter| describe_condition(filter, &value_names, styles, &field_name))
         .collect();
     if !conditions.is_empty() {
         described.set("conditions", conditions);
@@ -202,11 +249,21 @@ fn describe(
         }
         if let Some(group) = field.path(&["fieldGroup", "rangePr"]) {
             let by = group.attr("groupBy").unwrap_or("range");
-            let step = group.filled("groupInterval").map(|step| format!(" {step}"));
-            groups.insert(
-                field_name(index as i64),
-                format!("{by}{}", step.unwrap_or_default()).into(),
-            );
+            let mut text = by.to_string();
+            if let Some(step) = group.filled("groupInterval") {
+                text.push_str(&format!(" {step}"));
+            }
+            // Only what a person typed; otherwise they follow the data.
+            for (word, automatic, names) in [
+                ("from", "autoStart", ["startNum", "startDate"]),
+                ("to", "autoEnd", ["endNum", "endDate"]),
+            ] {
+                let limit = names.iter().find_map(|name| group.filled(name));
+                if let Some(limit) = limit.filter(|_| group.flag(automatic) == Some(false)) {
+                    text.push_str(&format!(" {word} {limit}"));
+                }
+            }
+            groups.insert(field_name(index as i64), text.into());
         }
     }
     for item in cache.descendants("calculatedItem") {
@@ -246,6 +303,7 @@ fn describe(
 fn describe_fields(
     described: &mut Fields,
     pivot_fields: &[&Node],
+    value_names: &[String],
     field_name: &dyn Fn(i64) -> String,
     item_name: &dyn Fn(usize, &Node) -> String,
 ) {
@@ -253,6 +311,7 @@ fn describe_fields(
     let mut captions = Map::new();
     let mut sorted = Map::new();
     let mut without_subtotals = Vec::new();
+    let mut subtotals = Map::new();
 
     for (index, field) in pivot_fields.iter().enumerate() {
         let name = field_name(index as i64);
@@ -271,26 +330,88 @@ fn describe_fields(
         }
         if let Some(order) = field.filled("sortType").filter(|order| *order != "manual") {
             // By one of the values instead of by its own.
-            let by_value = field.child("autoSortScope").is_some();
-            let suffix = if by_value { " by value" } else { "" };
+            let suffix = field.child("autoSortScope").map(|scope| {
+                // The field with this number stands for the values.
+                let value = scope
+                    .descendants("reference")
+                    .into_iter()
+                    .find(|reference| reference.attr("field") == Some("4294967294"))
+                    .and_then(|reference| reference.child("x")?.number("v"))
+                    .and_then(|index| value_names.get(index));
+                format!(" by {}", value.map_or("value", String::as_str))
+            });
+            let suffix = suffix.unwrap_or_default();
             sorted.insert(name.clone(), format!("{order}{suffix}").into());
         }
         if matches!(field.attr("axis"), Some("axisRow" | "axisCol"))
             && field.flag("defaultSubtotal") == Some(false)
         {
-            without_subtotals.push(name);
+            without_subtotals.push(name.clone());
+        }
+        let functions: Vec<&str> = [
+            ("sumSubtotal", "sum"),
+            ("countASubtotal", "count"),
+            ("avgSubtotal", "average"),
+            ("maxSubtotal", "max"),
+            ("minSubtotal", "min"),
+            ("productSubtotal", "product"),
+            ("countSubtotal", "countNums"),
+            ("stdDevSubtotal", "stdDev"),
+            ("stdDevPSubtotal", "stdDevp"),
+            ("varSubtotal", "var"),
+            ("varPSubtotal", "varp"),
+        ]
+        .into_iter()
+        .filter(|(attribute, _)| field.is_set(attribute))
+        .map(|(_, function)| function)
+        .collect();
+        if !functions.is_empty() {
+            subtotals.insert(name, functions.into());
         }
     }
     for (key, map) in [
         ("hidden_items", hidden),
         ("captions", captions),
         ("sorted", sorted),
+        ("subtotals", subtotals),
     ] {
         if !map.is_empty() {
             described.set(key, map);
         }
     }
     described.list("without_subtotals", without_subtotals);
+}
+
+/// A cube or the data model names the selected items by hierarchy instead of by field.
+fn describe_selected_members(described: &mut Fields, table: &Node, cache: &Node) {
+    let names: Vec<&str> = cache
+        .child("cacheHierarchies")
+        .iter()
+        .flat_map(|hierarchies| hierarchies.all("cacheHierarchy"))
+        .map(|hierarchy| hierarchy.attr("uniqueName").unwrap_or_default())
+        .collect();
+    let mut selected = Map::new();
+    for (index, hierarchy) in table
+        .child("pivotHierarchies")
+        .iter()
+        .flat_map(|hierarchies| hierarchies.all("pivotHierarchy"))
+        .enumerate()
+    {
+        let members: Vec<String> = hierarchy
+            .descendants("member")
+            .iter()
+            .filter_map(|member| member.attr("name"))
+            .map(decode_escapes)
+            .collect();
+        if !members.is_empty() {
+            let name = names.get(index).map(|name| decode_escapes(name));
+            let name = name.unwrap_or_else(|| format!("hierarchy {index}"));
+            selected.insert(name, members.into());
+        }
+    }
+    if !selected.is_empty() {
+        described.set("selected_items", selected);
+    }
 }
 
 fn describe_source(source: &Node, connections: &BTreeMap<usize, String>) -> Value {
@@ -321,7 +442,12 @@ fn describe_source(source: &Node, connections: &BTreeMap<usize, String>) -> Valu
     fields.into()
 }
 
-fn describe_condition(filter: &Node, field_name: &dyn Fn(i64) -> String) -> Value {
+fn describe_condition(
+    filter: &Node,
+    value_names: &[String],
+    styles: &Styles,
+    field_name: &dyn Fn(i64) -> String,
+) -> Value {
     let mut fields = Fields::default();
     fields.set("field", field_name(signed(filter, "fld").unwrap_or(0)));
     let kind = filter.attr("type").unwrap_or_default();
@@ -335,9 +461,13 @@ fn describe_condition(filter: &Node, field_name: &dyn Fn(i64) -> String) -> Valu
     let conditions = filter
         .descendants("filterColumn")
         .into_iter()
-        .flat_map(filter_conditions)
+        .flat_map(|column| filter_conditions(column, styles))
         .collect();
     fields.list("values", if texts.is_empty() { conditions } else { texts });
+    let measure = filter
+        .number("iMeasureFld")
+        .and_then(|index| value_names.get(index));
+    fields.text("by", measure.map(String::as_str));
     fields.into()
 }
 
@@ -361,23 +491,25 @@ mod tests {
     #[test]
     fn everything_a_person_arranges_is_described() {
         let table = r#"<pivotTableDefinition name="P" compact="0" rowGrandTotals="0"><location ref="A3:C9"/>
-            <pivotFields><pivotField axis="axisRow" sortType="descending" defaultSubtotal="0"><items>
+            <pivotFields><pivotField axis="axisRow" sortType="descending" defaultSubtotal="0" sumSubtotal="1" maxSubtotal="1"><items>
                 <item x="1"/><item h="1" x="0"/><item h="1" n="None" x="2"/><item h="1" x="9"/><item t="default"/></items>
-                <autoSortScope/></pivotField>
+                <autoSortScope><pivotArea><references><reference field="4294967294"><x v="1"/></reference></references></pivotArea></autoSortScope></pivotField>
               <pivotField axis="axisPage" name="Year of sale"><items><item x="1"/><item x="0"/></items></pivotField>
               <pivotField dataField="1"/><pivotField dataField="1"/></pivotFields>
             <rowFields><field x="0"/></rowFields><colFields><field x="-2"/></colFields>
             <pageFields><pageField fld="1" item="0"/><pageField fld="77" name="[All]"/></pageFields>
             <dataFields><dataField name="Share" fld="2" subtotal="average" showDataAs="percentOfTotal" baseField="0" numFmtId="10"/>
-              <dataField name="Margin" fld="3"/></dataFields>
+              <dataField name="Margin" fld="3"/><dataField name="Growth" fld="2" showDataAs="difference" baseField="0" baseItem="1048828"/>
+              <dataField name="To North" fld="2" showDataAs="percent" baseField="0" baseItem="1"/></dataFields>
             <filters><filter fld="0" type="captionBeginsWith" stringValue1="A"><autoFilter><filterColumn colId="0"/></autoFilter></filter>
-              <filter fld="0" type="count"><autoFilter><filterColumn colId="0"><top10 val="5"/></filterColumn></autoFilter></filter></filters>
+              <filter fld="0" type="count" iMeasureFld="1"><autoFilter><filterColumn colId="0"><top10 val="5"/></filterColumn></autoFilter></filter></filters>
+            <pivotHierarchies><pivotHierarchy/><pivotHierarchy><members><member name="[Region].&amp;[North]"/></members></pivotHierarchy></pivotHierarchies>
             </pivotTableDefinition>"#;
         let cache = r#"<pivotCacheDefinition refreshedBy="somebody"><cacheSource type="external" connectionId="3"/><cacheFields>
             <cacheField name="Region"><sharedItems><s v="North"/><s v="South"/><m/></sharedItems></cacheField>
             <cacheField name="Date"><sharedItems><d v="2026-01-01T00:00:00"/></sharedItems>
-              <fieldGroup><rangePr groupBy="years"/><groupItems><s v="2025"/><s v="2026"/></groupItems></fieldGroup></cacheField>
-            <cacheField name="Sales"/><cacheField name="Margin" formula="Sales*0.1"/></cacheFields></pivotCacheDefinition>"#;
+              <fieldGroup><rangePr groupBy="years" autoStart="0" startDate="2025-01-01T00:00:00" endDate="2026-12-31T00:00:00"/><groupItems><s v="2025"/><s v="2026"/></groupItems></fieldGroup></cacheField>
+            <cacheField name="Sales"/><cacheField name="Margin" formula="Sales*0.1"/></cacheFields><cacheHierarchies><cacheHierarchy uniqueName="[A]"/><cacheHierarchy uniqueName="[Region]"/></cacheHierarchies></pivotCacheDefinition>"#;
         let described = describe(
             &parse(table, &[]).unwrap(),
             &parse(cache, &[]).unwrap(),
@@ -396,18 +528,24 @@ mod tests {
                 "values": [
                     {"name": "Share", "field": "Sales", "function": "average", "show_as": "percentOfTotal",
                      "base_field": "Region", "number_format": "0.00%"},
-                    {"name": "Margin", "field": "Margin", "function": "sum"}
+                    {"name": "Margin", "field": "Margin", "function": "sum"},
+                    {"name": "Growth", "field": "Sales", "function": "sum", "show_as": "difference",
+                     "base_field": "Region", "base_item": "(previous)"},
+                    {"name": "To North", "field": "Sales", "function": "sum", "show_as": "percent",
+                     "base_field": "Region", "base_item": "North"}
                 ],
                 "hidden_items": {"Region": ["North", "None", "?"]},
                 "captions": {"Date": "Year of sale"},
-                "sorted": {"Region": "descending by value"},
+                "sorted": {"Region": "descending by Margin"},
+                "subtotals": {"Region": ["sum", "max"]},
                 "without_subtotals": ["Region"],
+                "selected_items": {"[Region]": ["[Region].&[North]"]},
                 "conditions": [
                     {"field": "Region", "type": "captionBeginsWith", "values": ["A"]},
-                    {"field": "Region", "type": "count", "values": ["top 5"]}
+                    {"field": "Region", "type": "count", "values": ["top 5"], "by": "Margin"}
                 ],
                 "calculated": {"Margin": "Sales*0.1"},
-                "grouped_by": {"Date": "years"},
+                "grouped_by": {"Date": "years from 2025-01-01T00:00:00"},
                 "layout": "tabular",
                 "grand_totals_for_rows": false
             })

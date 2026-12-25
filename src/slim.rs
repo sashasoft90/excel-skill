@@ -53,7 +53,9 @@ pub fn workbook(package: &mut Package, sheet_parts: &[String]) -> Result<Cursor<
             continue;
         }
         let xml = package.text(&name)?.unwrap_or_default();
-        let sheet = only_cells(&xml).with_context(|| format!("{name} is damaged"))?;
+        let sheet = only_cells(&xml)
+            .map_err(crate::xml::without_content)
+            .with_context(|| format!("{name} is damaged"))?;
         slim.start_file(name.as_str(), options)?;
         slim.write_all(sheet.as_bytes())?;
         drop(xml);

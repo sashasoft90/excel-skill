@@ -24,7 +24,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::package::{Package, WORKBOOK_PART};
-use crate::{make_safe_filename, uniquify_filename, write_json, write_text, xml};
+use crate::{make_safe_filename, secrets, uniquify_filename, write_json, write_text, xml};
 use cells::TextNote;
 use sheet::Sheet;
 use styles::Styles;
@@ -80,6 +80,12 @@ fn export_ribbon(package: &mut Package, output_dir: &Path) -> Result<()> {
             let name = relationship.target.rsplit('/').next().unwrap_or("customUI");
             let name = name.strip_suffix(".xml").unwrap_or(name);
             let file_name = uniquify_filename(make_safe_filename(name, ".xml"), &mut seen_files);
+            if secrets::clean_text(&text).found {
+                eprintln!(
+                    "warning: a password or token seems to be written into the ribbon of the \
+                     workbook. It is in ribbon/{file_name} as well."
+                );
+            }
             let text = text.replace("\r\n", "\n");
             write_text(&output_dir.join("ribbon").join(file_name), &text)?;
         }
@@ -125,7 +131,7 @@ pub fn export_sheet(
     let pivots = pivots::read(package, &sheet, styles, &workbook.connections)?;
     write("pivot_tables.json", pivots)?;
     if link_has_secret || drawings.has_secret {
-        warn_about_secret(&format!("in a link on the sheet '{name}'"));
+        warn_about_secret(&format!("in a link or description on the sheet '{name}'"));
     }
     Ok(())
 }
