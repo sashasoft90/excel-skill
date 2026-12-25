@@ -10,7 +10,9 @@
         "Location=Tabelle1",
         "Extended Properties="
       ],
-      "command": "SELECT * FROM [Tabelle1]",
+      "command": [
+        "SELECT * FROM [Tabelle1]"
+      ],
       "refresh_in_background": true,
       "keep_alive": true,
       "save_data": true

@@ -40,7 +40,7 @@ impl Case {
         }
     }
 
-    /// Copies the fixture; each change replaces a part, or removes it when `None`.
+    /// Copies the fixture; each change replaces or adds a part, or removes it when `None`.
     fn with_parts(name: &str, changes: &[(&str, Option<Vec<u8>>)]) -> Self {
         let case = Self::new(name);
         let mut source = ZipArchive::new(File::open(fixture()).unwrap()).unwrap();
@@ -58,6 +58,15 @@ impl Case {
                 .start_file(part.name(), SimpleFileOptions::default())
                 .unwrap();
             target.write_all(&contents).unwrap();
+        }
+        for (name, contents) in changes {
+            if let Some(contents) = contents
+                && source.by_name(name).is_err()
+            {
+                let options = SimpleFileOptions::default();
+                target.start_file(*name, options).unwrap();
+                target.write_all(contents).unwrap();
+            }
         }
         target.finish().unwrap();
         case
@@ -308,6 +317,138 @@ fn a_form_is_reported_and_kept_out_of_the_manifest() {
     );
 }
 
+/// The first sheet of the fixture with more in it, and what that refers to.
+fn sheet_with(
+    before_cells: &str,
+    after_cells: &str,
+    relationships: &str,
+) -> [(&'static str, Option<Vec<u8>>); 2] {
+    let sheet = part("xl/worksheets/sheet1.xml")
+        .replace("<sheetData>", &format!("{before_cells}<sheetData>"))
+        .replace("</sheetData>", &format!("</sheetData>{after_cells}"));
+    let rels = part("xl/worksheets/_rels/sheet1.xml.rels").replace(
+        "</Relationships>",
+        &format!("{relationships}</Relationships>"),
+    );
+    [
+        ("xl/worksheets/sheet1.xml", Some(sheet.into_bytes())),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            Some(rels.into_bytes()),
+        ),
+    ]
+}
+
+/// As current Excel writes them: in the drawing without a macro, which is in the sheet.
+#[test]
+fn controls_show_their_macro_once() {
+    let controls = r#"<drawing r:id="d"/><mc:AlternateContent><mc:Choice Requires="x14"><controls>
+        <mc:AlternateContent><mc:Choice Requires="x14"><control shapeId="1025" r:id="c1" name="Button 1">
+          <controlPr macro="[0]!Refresh" altText="starts it"/></control></mc:Choice>
+          <mc:Fallback><control shapeId="1025" r:id="c1" name="Button 1"/></mc:Fallback></mc:AlternateContent>
+        <control shapeId="1026" r:id="c2" name="Drop Down 2"/>
+        <control shapeId="1027" r:id="c3" name="CommandButton1"/>
+        </controls></mc:Choice></mc:AlternateContent>"#;
+    let relationships = r#"<Relationship Id="d" Type="x/drawing" Target="../drawings/drawing1.xml"/>
+        <Relationship Id="c1" Type="x/ctrlProp" Target="../ctrlProps/ctrlProp1.xml"/>
+        <Relationship Id="c2" Type="x/ctrlProp" Target="/xl/ctrlProps/ctrlProp2.xml"/>
+        <Relationship Id="c3" Type="x/control" Target="../activeX/activeX1.xml"/>"#;
+    let drawing = r#"<wsDr><mc:AlternateContent><mc:Choice Requires="a14"><twoCellAnchor>
+        <from><col>1</col><row>1</row></from><to><col>3</col><row>4</row></to>
+        <sp macro="" textlink=""><nvSpPr><cNvPr id="1025" name="Button 1" hidden="1"/></nvSpPr>
+        <spPr><prstGeom prst="rect"/></spPr><txBody><p><r><t>Go </t></r><r><t>on</t></r></p></txBody></sp>
+        </twoCellAnchor></mc:Choice><mc:Fallback/></mc:AlternateContent>
+        <oneCellAnchor><from><col>0</col><row>0</row></from><grpSp><nvGrpSpPr><cNvPr id="5" name="Group"/></nvGrpSpPr>
+        <pic macro="[0]!Logo"><nvPicPr><cNvPr id="6" name="Logo"><hlinkClick r:id="l"/></cNvPr></nvPicPr>
+        <blipFill><blip r:embed="i"/></blipFill></pic></grpSp></oneCellAnchor></wsDr>"#;
+    let drawing_rels = r#"<Relationships><Relationship Id="i" Type="x/image" Target="../media/image1.png"/>
+        <Relationship Id="l" Type="x/hyperlink" Target="https://u:Zq7-Hafen!@host/" TargetMode="External"/></Relationships>"#;
+    let [sheet, rels] = sheet_with("", controls, relationships);
+    let new = |name, text: &str| (name, Some(text.as_bytes().to_vec()));
+    let case = Case::with_parts(
+        "controls",
+        &[
+            sheet,
+            rels,
+            new("xl/drawings/drawing1.xml", drawing),
+            new("xl/drawings/_rels/drawing1.xml.rels", drawing_rels),
+            new("xl/media/image1.png", "123456789"),
+            new(
+                "xl/ctrlProps/ctrlProp1.xml",
+                r#"<formControlPr objectType="Button" lockText="1"/>"#,
+            ),
+            new(
+                "xl/ctrlProps/ctrlProp2.xml",
+                r#"<formControlPr objectType="Drop" fmlaLink="$E$1" fmlaRange="$F$1:$F$9" val="2"/>"#,
+            ),
+            new(
+                "xl/activeX/activeX1.xml",
+                r#"<ax:ocx ax:classid="{D7053240-CE69-11CD-A777-00DD01143C57}"/>"#,
+            ),
+        ],
+    );
+    let stderr = case.export_ok();
+    assert!(stderr.contains("link on the sheet 'Table'"), "{stderr}");
+    assert_eq!(
+        case.json("worksheets/Table/shapes.json"),
+        serde_json::json!([
+            {"name": "Button 1", "type": "button", "cells": "B2:D5", "text": "Go on",
+             "macro": "Refresh", "alternative_text": "starts it"},
+            {"name": "Group", "type": "group", "cells": "A1", "shapes": [
+                {"name": "Logo", "type": "picture", "macro": "Logo",
+                 "link": "https://u:<saved, not shown>@host/", "image_crc32": "cbf43926"}]},
+            {"name": "Drop Down 2", "type": "drop-down", "linked_cell": "$E$1", "items_from": "$F$1:$F$9"},
+            {"name": "CommandButton1", "type": "ActiveX button"}
+        ])
+    );
+}
+
+#[test]
+fn a_thread_of_comments_replaces_its_note() {
+    let relationships = r#"<Relationship Id="c" Type="x/comments" Target="../comments1.xml"/>
+        <Relationship Id="t" Type="x/threadedComment" Target="../threadedComments/threadedComment1.xml"/>"#;
+    let [sheet, rels] = sheet_with("", "", relationships);
+    let book_rels = part("xl/_rels/workbook.xml.rels").replace(
+        "</Relationships>",
+        r#"<Relationship Id="p" Type="x/person" Target="persons/person.xml"/></Relationships>"#,
+    );
+    let new = |name, text: &str| (name, Some(text.as_bytes().to_vec()));
+    let case = Case::with_parts(
+        "thread",
+        &[
+            sheet,
+            rels,
+            new("xl/_rels/workbook.xml.rels", &book_rels),
+            new(
+                "xl/persons/person.xml",
+                r#"<personList><person displayName="Ada" id="{1}" userId="secret-id"/></personList>"#,
+            ),
+            new(
+                "xl/comments1.xml",
+                r#"<comments><authors><author>Bo</author></authors><commentList>
+                <comment ref="C9" authorId="0"><text><r><t>Bo:</t></r><r><t>
+note</t></r></text></comment>
+                <comment ref="B2" authorId="0"><text><t>[Threaded comment]</t></text></comment></commentList></comments>"#,
+            ),
+            new(
+                "xl/threadedComments/threadedComment1.xml",
+                r#"<ThreadedComments>
+                <threadedComment ref="B2" dT="2026-01-01T00:00:00" personId="{1}" id="{a}" done="1"><text>Why?</text></threadedComment>
+                <threadedComment ref="B2" personId="{1}" id="{b}" parentId="{a}"><text>So.</text></threadedComment></ThreadedComments>"#,
+            ),
+        ],
+    );
+    assert_eq!(case.export_ok(), "");
+    assert_eq!(
+        case.json("worksheets/Table/comments.json"),
+        serde_json::json!([
+            {"cell": "B2", "resolved": true, "thread": [
+                {"author": "Ada", "text": "Why?"}, {"author": "Ada", "text": "So."}]},
+            {"cell": "C9", "author": "Bo", "text": "Bo:\nnote"}
+        ])
+    );
+}
+
 /// Made up, and unlike anything else in the output.
 const PASSWORD: &str = "Zq7-Hafen!";
 
@@ -368,7 +509,7 @@ fn a_saved_password_is_reported_but_never_shown() {
             "name": "Sales",
             "type": "ODBC",
             "connection": ["DRIVER=SQL Server", "SERVER=db1", "UID=u", "PWD=<saved, not shown>"],
-            "command": "SELECT 1",
+            "command": ["SELECT 1"],
             "save_password": true,
             "refresh_on_open": true,
             "refresh_every_minutes": 30

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::fields::Fields;
 use crate::package::{Package, WORKBOOK_PART};
@@ -114,7 +114,15 @@ impl ConnectionReader {
     fn clean(&mut self, text: &str) -> String {
         let cleaned = secrets::clean_text(text);
         self.found |= cleaned.found;
-        cleaned.text.replace("\r\n", "\n")
+        cleaned.text
+    }
+
+    /// A command may be a page of SQL, so each line is a line in the diff.
+    fn command(&mut self, fields: &mut Fields, key: &str, node: &Node, attribute: &str) {
+        if let Some(command) = node.filled(attribute) {
+            let command = self.clean(command);
+            fields.set(key, command.lines().map(str::trim_end).collect::<Vec<_>>());
+        }
     }
 
     fn text(&mut self, fields: &mut Fields, key: &str, node: &Node, attribute: &str) {
@@ -184,11 +192,11 @@ impl ConnectionReader {
         match node.name.as_str() {
             "dbPr" | "oledbPr" | "dataFeedPr" => {
                 self.connection_string(fields, "connection", node.attr("connection"));
-                self.text(fields, "command", node, "command");
-                self.text(fields, "server_command", node, "serverCommand");
+                self.command(fields, "command", node, "command");
+                self.command(fields, "server_command", node, "serverCommand");
                 fields.text("command_type", node.attr("commandType").map(command_type));
                 if let Some(command) = node.child("dbCommand") {
-                    self.text(fields, "command", command, "text");
+                    self.command(fields, "command", command, "text");
                 }
                 let tables: Vec<String> = node
                     .descendants("dbTable")
@@ -196,9 +204,7 @@ impl ConnectionReader {
                     .filter_map(|table| table.attr("name"))
                     .map(|name| self.clean(name))
                     .collect();
-                if !tables.is_empty() {
-                    fields.set("tables", tables);
-                }
+                fields.list("tables", tables);
             }
             "olapPr" => {
                 fields.flag("local_cube", node.flag("local"));
@@ -220,9 +226,7 @@ impl ConnectionReader {
                     .filter_map(|table| table.attr("v"))
                     .map(|table| self.clean(table))
                     .collect();
-                if !tables.is_empty() {
-                    fields.set("tables", tables);
-                }
+                fields.list("tables", tables);
             }
             "textPr" | "modelTextPr" => {
                 self.text(fields, "source_file", node, "sourceFile");
@@ -324,12 +328,12 @@ fn command_type(code: &str) -> &str {
 
 /// The whole file, or `None` when the workbook gets its data from nowhere else.
 pub fn document(connections: Vec<Value>, external_links: Vec<Value>) -> Option<Value> {
-    let mut document = Map::new();
+    let mut document = Fields::default();
     if !connections.is_empty() {
-        document.insert("connections".to_string(), connections.into());
+        document.set("connections", connections);
     }
     if !external_links.is_empty() {
-        document.insert("external_links".to_string(), external_links.into());
+        document.set("external_links", external_links);
     }
-    (!document.is_empty()).then_some(Value::Object(document))
+    document.into_option()
 }

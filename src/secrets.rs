@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use crate::xml::decode_escapes;
+
 /// Stands for a password or token that is saved in the workbook.
 pub const SAVED: &str = "<saved, not shown>";
 /// Stands for a value that may or may not be one.
@@ -108,7 +110,8 @@ pub fn clean_address(text: &str) -> Cleaned {
 
 fn clean(text: &str, with_checksum: bool) -> Cleaned {
     let mut found = false;
-    let mut text = text.to_string();
+    // First of all, so that no name or quote is missed.
+    let mut text = decode_escapes(text);
 
     if POSITIONAL.is_match(&text) {
         text = STRING_LITERAL
@@ -340,7 +343,7 @@ static HARMLESS_WORD: LazyLock<Regex> = LazyLock::new(|| {
 /// The settings of a connection string, one text for each, so that a change is one line.
 pub fn clean_connection_string(text: &str) -> (Vec<String>, bool) {
     let mut settings = Vec::new();
-    let found = clean_settings(text, &mut settings, 0);
+    let found = clean_settings(&decode_escapes(text), &mut settings, 0);
     (settings, found)
 }
 
@@ -503,6 +506,7 @@ mod tests {
             "Data Source=https://host/feed?a=1&api_key={}",
             "AccessToken={}",
             "SharedAccessSignature={}",
+            "Server=x;Pass_x0077_ord={}",
             "{}",
             "OLEDB;{}",
         ] {
@@ -551,6 +555,7 @@ mod tests {
             "user=me&password={}",
             "Kennwort: {}",
             "[Client Secret]={}",
+            "EXEC p @password_x000d__x000a_='{}'",
         ] {
             let text = text.replace("{}", PASSWORD);
             let cleaned = clean_text(&text);

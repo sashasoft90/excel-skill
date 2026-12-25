@@ -18,6 +18,13 @@ into the workbook.
   - `sheet.json` with structural metadata, including pivot table ranges
   - `tables.json` with table content and calculated-column formulas
   - `data.json` with populated non-table cells
+  - `layout.json`: hidden rows and columns, merged cells, frozen panes, filters, protection
+    and which cells it leaves unlocked
+  - `links.json` and `comments.json`, threads included
+  - `shapes.json`: buttons, controls, shapes and pictures, with **the macro behind each**
+- Buttons the workbook adds to the ribbon into `ribbon\`
+
+A file is written only when there is something to say: no comments, no `comments.json`.
 
 This targets `.xlsm` and `.xlsx` workbooks.
 
@@ -28,7 +35,7 @@ This targets `.xlsm` and `.xlsx` workbooks.
 | `export`: sheets, tables, names, pivot ranges | yes | yes |
 | `export`: VBA modules, classes, document modules | yes | yes, read from the file |
 | `export`: Power Query | yes | yes, read from the file |
-| `export`: connections | yes | yes |
+| `export`: connections, layout, links, comments, shapes | yes | yes, the same bytes |
 | `export`: UserForms | yes | **no** — reported on stderr |
 | `import-vba` | yes | **no** — stops with an error, changes nothing |
 | `skill` | yes | yes |
@@ -193,6 +200,8 @@ excel_snapshot\
       sheet.json
       tables.json
       data.json
+      layout.json
+      shapes.json
 ```
 
 ## Notes

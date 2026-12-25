@@ -46,6 +46,8 @@ tasks:
       - cargo run --release -- import-vba "{{.WORKBOOK}}" --input "{{.INPUT}}"
 
   accept-snapshot:
-    desc: Regenerate tests/expected from the fixture after an intended format change
+    desc: Regenerate tests/expected (and, not on Windows, tests/expected-details) after an intended format change
     cmds:
       - cargo run --release -- export ./tests/fixture.xlsm --output ./tests/expected
+      - cmd: cargo run --release -- export ./tests/details.xlsx --output ./tests/expected-details
+        platforms: [linux, darwin]

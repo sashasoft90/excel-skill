@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::xml::decode_escapes;
+
 /// The keys keep the order in which they are set, and that order is part of the format.
 #[derive(Default)]
 pub struct Fields(Map<String, Value>);
@@ -14,8 +16,7 @@ impl Fields {
     /// Leaves out an absent or empty text.
     pub fn text(&mut self, key: &str, value: Option<&str>) {
         if let Some(value) = value.filter(|value| !value.is_empty()) {
-            // An XML parser owes its reader LF, and quick-xml does not deliver it.
-            self.set(key, value.replace("\r\n", "\n"));
+            self.set(key, decode_escapes(value));
         }
     }
 
@@ -29,6 +30,17 @@ impl Fields {
         if let Some(value) = value {
             self.set(key, value);
         }
+    }
+
+    /// Leaves out an empty list.
+    pub fn list(&mut self, key: &str, values: Vec<String>) {
+        if !values.is_empty() {
+            self.set(key, values);
+        }
+    }
+
+    pub fn into_option(self) -> Option<Value> {
+        (!self.0.is_empty()).then_some(Value::Object(self.0))
     }
 }
 

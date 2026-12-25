@@ -3,8 +3,6 @@
 //! Names are local names, because the prefix is the writer's choice. The input may be
 //! damaged or hostile: it ends in an error, never in a panic.
 
-#![allow(dead_code)]
-
 use anyhow::{Context, Result, bail};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -85,6 +83,36 @@ impl Node {
 
 pub fn is_true(value: &str) -> bool {
     matches!(value.trim(), "1" | "true" | "on" | "t" | "True")
+}
+
+/// Undoes `_x000a_`, which is how Excel writes characters XML has no place for. Control
+/// characters other than line ends stay as they are: `_x0000_s1025` is the name of a shape.
+pub fn decode_escapes(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find("_x") {
+        decoded.push_str(&rest[..position]);
+        rest = &rest[position..];
+        let character = rest
+            .get(2..6)
+            .filter(|_| rest.as_bytes().get(6) == Some(&b'_'))
+            .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            .and_then(char::from_u32)
+            .filter(|character| matches!(character, '\t' | '\n' | '\r' | ' '..));
+        match character {
+            Some(character) => {
+                decoded.push(character);
+                rest = &rest[7..];
+            }
+            None => {
+                decoded.push_str("_x");
+                rest = &rest[2..];
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Parses a part. `skip` names elements that are left out with everything in them.
@@ -220,7 +248,16 @@ fn attributes(element: &BytesStart, lenient: bool) -> Result<Vec<(String, String
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, parse_lenient};
+    use super::{decode_escapes, parse, parse_lenient};
+
+    #[test]
+    fn escaped_characters_are_decoded() {
+        assert_eq!(decode_escapes("a_x000d__x000a_b\r\nc"), "a\nb\nc");
+        assert_eq!(decode_escapes("_x005F_x0041_"), "_x0041_");
+        for text in ["_x0000_s1025", "tbl_x", "_x00", "_x00ä1_", "_xD800_"] {
+            assert_eq!(decode_escapes(text), text);
+        }
+    }
 
     #[test]
     fn elements_and_attributes_are_found() {

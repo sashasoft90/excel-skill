@@ -166,6 +166,12 @@ impl Package {
             .with_context(|| format!("Failed to read {name} from the package"))
     }
 
+    /// The checksum the zip archive keeps of a part.
+    pub fn checksum(&mut self, name: &str) -> Option<u32> {
+        let index = *self.entries.get(&name.to_lowercase())?;
+        self.archive.by_index(index).ok().map(|entry| entry.crc32())
+    }
+
     pub fn text(&mut self, name: &str) -> Result<Option<String>> {
         let bytes = self.bytes(name)?;
         // Decodes UTF-16 too when a byte order mark says so.

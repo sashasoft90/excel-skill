@@ -21,11 +21,23 @@ use std::process::Command;
 
 #[test]
 fn export_matches_the_committed_snapshot() {
+    export_and_compare("fixture.xlsm", "expected");
+}
+
+/// Not on Windows, where Excel makes up modules for a workbook without macros. The unit
+/// test of `src/details` compares there what is read from the file.
+#[cfg(not(windows))]
+#[test]
+fn details_match_the_committed_snapshot() {
+    export_and_compare("details.xlsx", "expected-details");
+}
+
+fn export_and_compare(workbook: &str, expected: &str) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workbook = root.join("tests/fixture.xlsm");
-    let expected = root.join("tests/expected");
+    let workbook = root.join("tests").join(workbook);
     // Under target/ so `cargo clean` disposes of it.
-    let actual = root.join("target/golden-export");
+    let actual = root.join("target/golden").join(expected);
+    let expected = root.join("tests").join(expected);
 
     if actual.exists() {
         fs::remove_dir_all(&actual).expect("failed to clear the previous export");

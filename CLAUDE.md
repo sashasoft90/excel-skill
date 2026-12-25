@@ -63,6 +63,9 @@ Two layers, and the split matters:
   defined names, sheet metadata, cell typing, line endings, ordering) shows up only
   in the finished snapshot, not in a helper. On Windows it needs Excel and takes a few
   seconds; on Linux it needs nothing.
+- **`tests/details.xlsx`** is a second workbook, written by `tests/make_details.py`, for
+  what `src/details` exports. A unit test compares those files on both systems without
+  Excel; the golden test compares its whole export, on Linux only.
 - **`tests/without_excel.rs`** (not on Windows) runs the binary on workbooks made in the
   test: forms, locked and damaged projects, other code pages, several queries.
 - **`tests/install.sh`** runs `install.sh` against a local fake release.
@@ -175,6 +178,8 @@ snapshot\
     tables.json               # table content + calculated-column references + overrides
     data.json                 # populated cells outside any table
     <TableName>\<Column>.txt  # one calculated-column formula per file
+    layout.json links.json comments.json shapes.json   # src/details
+  ribbon\*.xml
 ```
 
 The output directory is **replaced as a whole on every run** — that is deliberate, so items deleted in Excel disappear from Git too. `src/snapshot_dir.rs` writes the new one beside the old one and swaps them only when it is complete; nothing else may delete or write into the output directory. Don't change it to a merge/update strategy.

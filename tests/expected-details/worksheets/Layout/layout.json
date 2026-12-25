@@ -1,0 +1,50 @@
+{
+  "frozen_above_and_left_of": "B2",
+  "hidden_columns": [
+    "E:F"
+  ],
+  "hidden_rows": [
+    "2:2",
+    "4:4"
+  ],
+  "merged_cells": [
+    "A7:B8",
+    "A9:C9"
+  ],
+  "filters": [
+    {
+      "range": "A1:C4",
+      "columns": {
+        "B": [
+          "> 5 and < 9"
+        ]
+      }
+    }
+  ],
+  "protection": {
+    "password": true,
+    "allowed": [
+      "select_locked_cells",
+      "select_unlocked_cells",
+      "format_cells",
+      "sort",
+      "edit_objects"
+    ]
+  },
+  "editable_ranges": [
+    {
+      "name": "Input",
+      "range": "D1:D9",
+      "password": true
+    }
+  ],
+  "unlocked_columns": [
+    "H:H"
+  ],
+  "unlocked_cells": [
+    "A2:C2"
+  ],
+  "locked_cells_in_unlocked_columns": [
+    "H3"
+  ]
+}

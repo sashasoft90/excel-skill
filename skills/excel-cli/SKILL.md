@@ -97,7 +97,7 @@ only:
 |---|---|
 | `macros\*.bas` `*.cls` `*.frm` | **Yes** — via `import-vba` |
 | `power_query\*.pq` | No |
-| `worksheets\*\data.json` `tables.json` `sheet.json` | No |
+| `worksheets\*\*.json`, `ribbon\*.xml` | No |
 | `defined_names\data.json`, `connections.json` | No |
 | `workbook.json` | No — it is the manifest; it lists which files `import-vba` reads |
 
@@ -128,7 +128,17 @@ excel_snapshot\
     tables.json               # table content
     data.json                 # populated cells outside any table
     <TableName>\<Column>.txt  # one calculated-column formula per file
+    # these only when there is something in them:
+    layout.json               # hidden rows/columns, merged cells, frozen panes, filters, protection
+    links.json  comments.json
+    shapes.json               # buttons, controls, shapes, pictures; `macro` is what a click runs
+  ribbon\*.xml                # buttons the workbook adds to the ribbon
 ```
+
+To find out what a macro is called from, search `shapes.json` and `ribbon\` for its name:
+renaming or deleting a macro in `macros\` leaves such a button without one. `protection`
+lists what is *allowed* on a protected sheet; `"password": true` says there is a password,
+which is not shown.
 
 How values are encoded — knowing this avoids misreading a diff:
 

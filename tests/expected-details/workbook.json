@@ -1,0 +1,21 @@
+{
+  "format_version": 2,
+  "generated_by": "excel-skill-cli 1.1.0",
+  "workbook": "details.xlsx",
+  "worksheets": [
+    {
+      "name": "Layout",
+      "path": "worksheets/Layout",
+      "state": "visible",
+      "tables": []
+    },
+    {
+      "name": "Notes & links",
+      "path": "worksheets/Notes & links",
+      "state": "visible",
+      "tables": []
+    }
+  ],
+  "vba_components": [],
+  "power_queries": []
+}

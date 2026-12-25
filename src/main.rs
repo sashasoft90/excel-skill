@@ -13,6 +13,7 @@ mod mashup;
 #[cfg(any(not(windows), test))]
 mod ovba;
 mod package;
+mod ranges;
 mod secrets;
 mod skill;
 mod snapshot_dir;
@@ -188,6 +189,8 @@ struct WorkbookManifest {
     /// upgrades, which is how a version change becomes visible in Git history.
     generated_by: String,
     workbook: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<Value>,
     worksheets: Vec<WorksheetEntry>,
     vba_components: Vec<Value>,
     power_queries: Vec<Value>,
@@ -340,14 +343,35 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
     let sources = workbook_file::WorkbookSources::read(workbook_path)?;
     #[cfg(not(windows))]
     sources.refuse_to_drop_forms(output_dir)?;
+    // From here on everything goes into the new folder.
+    let previous_dir = output_dir;
+    let output_dir = snapshot.path();
+    let mut manifest = export_files(workbook_path, output_dir)?;
+
+    #[cfg(windows)]
+    {
+        let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
+        manifest.vba_components = com_artifacts.vba_components;
+        manifest.power_queries = com_artifacts.power_queries;
+    }
+    #[cfg(not(windows))]
+    {
+        manifest.vba_components = sources.export_vba_components(output_dir)?;
+        manifest.power_queries = sources.export_power_queries(output_dir)?;
+    }
+
+    write_json(&output_dir.join("workbook.json"), &manifest)?;
+    // Must happen before the old snapshot is replaced — that destroys the evidence.
+    warn_on_format_change(previous_dir);
+    snapshot.replace_previous()
+}
+
+/// Exports all that is read from the file itself on every system.
+fn export_files(workbook_path: &Path, output_dir: &Path) -> Result<WorkbookManifest> {
     let workbook = read_spreadsheet(workbook_path)?;
     // Read the package itself for what umya cannot report; see the `package` module.
     let mut package = package::Package::open(workbook_path)?;
     let parts = package::read(&mut package)?;
-
-    // From here on everything goes into the new folder.
-    let previous_dir = output_dir;
-    let output_dir = snapshot.path();
 
     let sheet_names: Vec<String> = workbook
         .get_sheet_collection()
@@ -361,6 +385,8 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         &export_defined_names(&sheet_names, &parts),
     )?;
 
+    let details = details::export_workbook(&mut package, output_dir)?;
+
     let mut manifest = WorkbookManifest {
         format_version: SNAPSHOT_FORMAT_VERSION,
         generated_by: format!("excel-skill-cli {}", env!("CARGO_PKG_VERSION")),
@@ -368,6 +394,7 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| workbook_path.display().to_string()),
+        protection: details.protection.clone(),
         worksheets: Vec::new(),
         vba_components: Vec::new(),
         power_queries: Vec::new(),
@@ -396,6 +423,9 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         write_json(&sheet_dir.join("tables.json"), &tables.payload)?;
         write_json(&sheet_dir.join("data.json"), &free_cells)?;
         write_json(&sheet_dir.join("sheet.json"), &sheet_manifest)?;
+        if let Some(part) = parts.sheet_parts.get(sheet.get_name()) {
+            details::export_sheet(&mut package, &details, sheet.get_name(), part, &sheet_dir)?;
+        }
 
         manifest.worksheets.push(WorksheetEntry {
             name: sheet.get_name().to_string(),
@@ -409,24 +439,7 @@ fn export_workbook(workbook_path: &Path, output_dir: &Path) -> Result<()> {
         });
     }
 
-    details::export_workbook(&mut package, output_dir)?;
-
-    #[cfg(windows)]
-    {
-        let com_artifacts = excel::export_com_artifacts(workbook_path, output_dir)?;
-        manifest.vba_components = com_artifacts.vba_components;
-        manifest.power_queries = com_artifacts.power_queries;
-    }
-    #[cfg(not(windows))]
-    {
-        manifest.vba_components = sources.export_vba_components(output_dir)?;
-        manifest.power_queries = sources.export_power_queries(output_dir)?;
-    }
-
-    write_json(&output_dir.join("workbook.json"), &manifest)?;
-    // Must happen before the old snapshot is replaced — that destroys the evidence.
-    warn_on_format_change(previous_dir);
-    snapshot.replace_previous()
+    Ok(manifest)
 }
 
 /// umya panics on many kinds of damage instead of returning an error.
@@ -1092,11 +1105,11 @@ fn rect_to_reference(rect: Rect) -> String {
     )
 }
 
-fn coordinate_from_numbers(column: u32, row: u32) -> String {
+pub(crate) fn coordinate_from_numbers(column: u32, row: u32) -> String {
     format!("{}{}", column_number_to_letters(column), row)
 }
 
-fn column_number_to_letters(mut value: u32) -> String {
+pub(crate) fn column_number_to_letters(mut value: u32) -> String {
     let mut letters = Vec::new();
     while value > 0 {
         let remainder = ((value - 1) % 26) as u8;
